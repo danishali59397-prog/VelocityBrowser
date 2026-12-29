@@ -697,13 +697,13 @@ class SegmentedDownloadEngine(
                     currentCall[0] = call
                     call.execute().use { response: Response ->
                         if (!response.isSuccessful) {
-                            if (response.code == 403 || response.code == 410) {
+                            if (response.code == 401 || response.code == 403 || response.code == 410) {
                                 throw ExpiredLinkException(
                                     response.code,
                                     "Link expired (HTTP ${response.code}) — tap Refresh Link"
                                 )
                             }
-                            if (response.code in listOf(401, 404)) {
+                            if (response.code == 404) {
                                 throw NonRetryableDownloadException("HTTP ${response.code} ${response.message}")
                             }
                             throw IOException("HTTP ${response.code} ${response.message}")

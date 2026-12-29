@@ -37,8 +37,11 @@ class DownloadStorageExporter(private val context: Context) {
         return File(stagingDir(), "${downloadId}_${safe}.part")
     }
 
+    @Volatile
+    var autoSortEnabled: Boolean = true
+
     /**
-     * Exports a completed temp file to public Downloads/VelocityBrowser/ using MediaStore on Android 10+
+     * Exports a completed temp file to public Downloads/VelocityBrowser/[Subfolder]/ using MediaStore on Android 10+
      * and direct public Downloads folder on Android 8–9.
      */
     fun exportToPublicDownloads(
@@ -48,13 +51,19 @@ class DownloadStorageExporter(private val context: Context) {
     ): ExportedFileResult {
         val cleanName = DownloadUtils.sanitizeFilename(fileName)
         val resolvedMime = mimeType.ifBlank { DownloadUtils.guessMimeType(cleanName) }
+        val subfolder = if (autoSortEnabled) resolveSubfolder(cleanName, resolvedMime) else null
+        val relativeDir = if (subfolder != null) {
+            "${Environment.DIRECTORY_DOWNLOADS}/VelocityBrowser/$subfolder"
+        } else {
+            "${Environment.DIRECTORY_DOWNLOADS}/VelocityBrowser"
+        }
 
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val resolver = context.contentResolver
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, cleanName)
                 put(MediaStore.MediaColumns.MIME_TYPE, resolvedMime)
-                put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/VelocityBrowser")
+                put(MediaStore.MediaColumns.RELATIVE_PATH, relativeDir)
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
             }
             val collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI
@@ -89,9 +98,11 @@ class DownloadStorageExporter(private val context: Context) {
             }
         } else {
             @Suppress("DEPRECATION")
+            val subPath = if (subfolder != null) "VelocityBrowser/$subfolder" else "VelocityBrowser"
+            @Suppress("DEPRECATION")
             val downloadsDir = File(
                 Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                "VelocityBrowser"
+                subPath
             ).apply { mkdirs() }
 
             var target = File(downloadsDir, cleanName)
@@ -207,6 +218,21 @@ class DownloadStorageExporter(private val context: Context) {
             val candidate = File(target.parentFile, "$stem ($counter)$ext")
             if (!candidate.exists()) return candidate
             counter++
+        }
+    }
+
+    companion object {
+        fun resolveSubfolder(fileName: String, mimeType: String = ""): String? {
+            val ext = DownloadUtils.extractFileExtension(fileName)
+            val mime = mimeType.lowercase()
+            return when {
+                ext in setOf("mp4", "mkv", "webm", "mov", "avi", "ts", "flv", "wmv", "m4v") || mime.startsWith("video/") -> "Videos"
+                ext in setOf("apk", "xapk", "apkm") || mime.contains("android.package-archive") -> "APKs"
+                ext in setOf("mp3", "m4a", "flac", "wav", "ogg", "aac", "opus") || mime.startsWith("audio/") -> "Audio"
+                ext in setOf("zip", "rar", "7z", "tar", "gz", "bz2", "xz", "iso") -> "Archives"
+                ext in setOf("pdf", "epub", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "csv", "md") -> "Documents"
+                else -> null
+            }
         }
     }
 }

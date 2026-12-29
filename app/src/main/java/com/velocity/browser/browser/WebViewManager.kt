@@ -741,6 +741,9 @@ class WebViewManager(
                 if (safeUrl.startsWith("http")) {
                     val effectiveDark = effectiveForceDarkForUrl(safeUrl)
                     view?.evaluateJavascript(SmartOledDarkCss.buildInjectScript(effectiveDark), null)
+                    UserScriptManager.matchingScriptsForUrl(safeUrl, userScripts).forEach { script ->
+                        view?.evaluateJavascript(UserScriptManager.wrapScriptForInjection(script), null)
+                    }
                 }
             }
         }

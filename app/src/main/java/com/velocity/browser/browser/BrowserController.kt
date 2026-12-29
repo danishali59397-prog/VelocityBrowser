@@ -207,6 +207,7 @@ class BrowserController(
                     adBlocker.setCustomBlockedDomains(s.customBlockedDomains)
                 }
                 webViewManager.updateSitePrefs(s.sitePrefs)
+                downloadCoordinator.exporter.autoSortEnabled = s.autoSortDownloads
                 webViewManager.httpsOnlyMode = s.httpsOnlyMode
                 webViewManager.defaultThreadCount = s.defaultThreadCount
                 webViewManager.updateGhostPrivacyAll(
@@ -250,6 +251,21 @@ class BrowserController(
         viewModelScope.launch {
             delay(1500L)
             checkForUpdates(silentIfUpToDate = true)
+        }
+        // RAM-Saver Tab Suspension: freeze inactive background tabs past idle timeout
+        viewModelScope.launch {
+            while (true) {
+                delay(60_000L)
+                val idleMinutes = settings.value.tabSuspensionMinutes
+                if (idleMinutes <= 0) continue
+                val cutoff = System.currentTimeMillis() - (idleMinutes * 60_000L)
+                val activeId = _activeTabId.value
+                _tabs.value.forEach { tab ->
+                    if (tab.id != activeId && !tab.isHomePage && !tab.isHibernated && tab.lastActiveAt < cutoff) {
+                        webViewManager.hibernateTab(tab.id)
+                    }
+                }
+            }
         }
     }
 

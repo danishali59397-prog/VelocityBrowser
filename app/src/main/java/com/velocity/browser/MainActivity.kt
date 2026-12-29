@@ -45,11 +45,9 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Enable Screen Stealth (FLAG_SECURE) immediately before first frame; cleared dynamically only if opted out
-        window.setFlags(
-            WindowManager.LayoutParams.FLAG_SECURE,
-            WindowManager.LayoutParams.FLAG_SECURE
-        )
+        runCatching {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
         runCatching {
             enableEdgeToEdge(
                 statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),

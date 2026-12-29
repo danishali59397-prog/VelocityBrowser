@@ -98,7 +98,7 @@ class BrowserPreferences(private val context: Context) {
                 antiFingerprintEnabled = prefs[Keys.ANTI_FINGERPRINT] ?: true,
                 webrtcBlockEnabled = prefs[Keys.WEBRTC_BLOCK] ?: true,
                 stripTrackingParamsEnabled = prefs[Keys.STRIP_TRACKING_PARAMS] ?: true,
-                screenStealthEnabled = prefs[Keys.SCREEN_STEALTH] ?: true,
+                screenStealthEnabled = prefs[Keys.SCREEN_STEALTH] ?: false,
                 autoWipeOnExit = prefs[Keys.AUTO_WIPE_ON_EXIT] ?: false,
                 networkSuggestionsEnabled = prefs[Keys.NETWORK_SUGGESTIONS] ?: false,
                 forceDarkWebPages = prefs[Keys.FORCE_DARK] ?: true,

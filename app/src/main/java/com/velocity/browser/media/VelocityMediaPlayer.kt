@@ -130,11 +130,20 @@ fun VelocityMediaPlayerOverlay(
     var showSpeedPicker by remember { mutableStateOf(false) }
     var isPlaying by remember { mutableStateOf(true) }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
+    var boostPercent by remember { mutableStateOf(100) } // 100%..200% via LoudnessEnhancer
     var positionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
     var captionsEnabled by remember { mutableStateOf(true) }
     var gestureHud by remember { mutableStateOf<String?>(null) }
     var brightness by remember { mutableFloatStateOf(0.6f) }
+
+    val playbackPrefs = remember {
+        context.getSharedPreferences("velocity_playback_pos", Context.MODE_PRIVATE)
+    }
+    val positionKey = remember(request.uri, request.title, request.tempCleanupPath) {
+        if (request.tempCleanupPath != null) "vault_${request.title.hashCode()}"
+        else "uri_${request.uri.toString().hashCode()}"
+    }
 
     val exoPlayer = remember(request.uri) {
         val httpFactory = DefaultHttpDataSource.Factory()
@@ -160,8 +169,30 @@ fun VelocityMediaPlayerOverlay(
                     .build()
                 setMediaItem(item)
                 prepare()
+                val savedPos = playbackPrefs.getLong(positionKey, 0L)
+                if (savedPos > 5_000L) {
+                    seekTo(savedPos)
+                    gestureHud = "Resumed at ${formatPlayerTime(savedPos)}"
+                }
                 playWhenReady = true
             }
+    }
+
+    val loudnessEnhancer = remember(exoPlayer) {
+        runCatching {
+            android.media.audiofx.LoudnessEnhancer(exoPlayer.audioSessionId).apply {
+                enabled = false
+                setTargetGain(0)
+            }
+        }.getOrNull()
+    }
+
+    LaunchedEffect(boostPercent, loudnessEnhancer) {
+        runCatching {
+            val gainMb = ((boostPercent - 100) * 10).coerceIn(0, 1000)
+            loudnessEnhancer?.setTargetGain(gainMb)
+            loudnessEnhancer?.enabled = boostPercent > 100
+        }
     }
 
     val subtitleLauncher = rememberLauncherForActivityResult(
@@ -200,6 +231,14 @@ fun VelocityMediaPlayerOverlay(
         }
         exoPlayer.addListener(listener)
         onDispose {
+            val finalPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            val totalDur = exoPlayer.duration.coerceAtLeast(0L)
+            if (totalDur > 0L && finalPos < totalDur - 5_000L && finalPos > 5_000L) {
+                playbackPrefs.edit().putLong(positionKey, finalPos).apply()
+            } else if (totalDur > 0L && finalPos >= totalDur - 5_000L) {
+                playbackPrefs.edit().remove(positionKey).apply()
+            }
+            runCatching { loudnessEnhancer?.release() }
             exoPlayer.removeListener(listener)
             if (backgroundAudioEnabled && exoPlayer.isPlaying) {
                 BackgroundAudioService.start(context, request.title)
@@ -210,9 +249,13 @@ fun VelocityMediaPlayerOverlay(
     }
 
     LaunchedEffect(exoPlayer) {
+        var tick = 0
         while (true) {
             positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
             durationMs = exoPlayer.duration.coerceAtLeast(0L)
+            if (++tick % 14 == 0 && durationMs > 0L && positionMs > 5_000L) {
+                playbackPrefs.edit().putLong(positionKey, positionMs).apply()
+            }
             delay(350L)
         }
     }
@@ -362,6 +405,26 @@ fun VelocityMediaPlayerOverlay(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = if (boostPercent > 100) "${boostPercent}%" else "Boost",
+                        color = if (boostPercent > 100) Color(0xFF0A0D14) else TextPrimary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (boostPercent > 100) ElectricCyan else Color(0x55FFFFFF))
+                            .clickable {
+                                boostPercent = when (boostPercent) {
+                                    100 -> 125
+                                    125 -> 150
+                                    150 -> 175
+                                    175 -> 200
+                                    else -> 100
+                                }
+                                gestureHud = if (boostPercent > 100) "Audio Boost $boostPercent%" else "Audio Boost Off"
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
                     )
                     IconButton(onClick = { subtitleLauncher.launch(arrayOf("text/*", "application/x-subrip", "*/*")) }) {
                         Icon(
