@@ -1,5 +1,6 @@
 package com.velocity.browser.ui.components
 
+import android.view.inputmethod.EditorInfo
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -20,14 +21,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.MoreVert
@@ -47,25 +46,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.velocity.browser.adblock.AdBlocker
 import com.velocity.browser.browser.BrowserTab
 import com.velocity.browser.downloader.DownloadUtils
+import com.velocity.browser.privacy.GhostTier
+import com.velocity.browser.privacy.PrivacyScoreReport
 import com.velocity.browser.ui.theme.AuroraViolet
 import com.velocity.browser.ui.theme.BorderSubtle
+import com.velocity.browser.ui.theme.CrimsonError
 import com.velocity.browser.ui.theme.CyanGlow
 import com.velocity.browser.ui.theme.ElectricCyan
 import com.velocity.browser.ui.theme.EmeraldGlow
@@ -87,6 +82,7 @@ fun BottomBrowserToolbar(
     totalSpeedBytesPerSec: Long,
     isAdBlockSiteAllowed: Boolean,
     isPrivacyProtected: Boolean,
+    privacyScore: PrivacyScoreReport,
     onBack: () -> Unit,
     onForward: () -> Unit,
     onReloadOrStop: () -> Unit,
@@ -95,23 +91,21 @@ fun BottomBrowserToolbar(
     onOpenDownloads: () -> Unit,
     onOpenMenu: () -> Unit,
     onOpenPrivacyCenter: () -> Unit,
+    onBurnAll: () -> Unit,
     onSwipePreviousTab: () -> Unit = {},
     onSwipeNextTab: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var isEditing by remember { mutableStateOf(false) }
-    var textValue by remember { mutableStateOf(TextFieldValue(tab.url)) }
-    val focusRequester = remember { FocusRequester() }
+    var textValue by remember { mutableStateOf(tab.url) }
 
     LaunchedEffect(tab.url, isEditing) {
-        if (!isEditing) textValue = TextFieldValue(tab.url)
+        if (!isEditing) textValue = tab.url
     }
 
     LaunchedEffect(isEditing) {
         if (isEditing) {
-            val initial = if (tab.isHomePage) "" else tab.url
-            textValue = TextFieldValue(initial, TextRange(0, initial.length))
-            runCatching { focusRequester.requestFocus() }
+            textValue = if (tab.isHomePage) "" else tab.url
         }
     }
 
@@ -123,7 +117,7 @@ fun BottomBrowserToolbar(
     val accent = if (tab.isIncognito) IncognitoPurple else ElectricCyan
     val shieldTint by animateColorAsState(
         targetValue = when {
-            isPrivacyProtected -> EmeraldSuccess
+            isPrivacyProtected || privacyScore.tier == GhostTier.GHOST -> EmeraldSuccess
             isAdBlockSiteAllowed -> TextTertiary
             else -> accent
         },
@@ -192,7 +186,7 @@ fun BottomBrowserToolbar(
             )
         }
 
-        // URL / Search Omnibar Row
+        // URL / Search Omnibar Row (OS-level IME_FLAG_NO_PERSONALIZED_LEARNING)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -224,34 +218,30 @@ fun BottomBrowserToolbar(
                 Spacer(modifier = Modifier.width(8.dp))
 
                 if (isEditing) {
-                    BasicTextField(
+                    PrivateInputField(
                         value = textValue,
                         onValueChange = { textValue = it },
-                        singleLine = true,
-                        textStyle = TextStyle(color = TextPrimary, fontSize = 14.sp),
-                        cursorBrush = SolidColor(accent),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
-                        keyboardActions = KeyboardActions(
-                            onGo = {
-                                val submitted = textValue.text.trim()
-                                isEditing = false
-                                if (submitted.isNotEmpty()) onSubmitUrl(submitted)
-                            }
-                        ),
-                        modifier = Modifier.weight(1f).focusRequester(focusRequester),
-                        decorationBox = { innerTextField ->
-                            if (textValue.text.isEmpty()) Text("Search or enter URL…", color = TextTertiary, fontSize = 14.sp)
-                            innerTextField()
-                        }
+                        hint = "Private search or enter URL…",
+                        imeAction = EditorInfo.IME_ACTION_GO,
+                        isUrlInput = true,
+                        textSizeSp = 14f,
+                        cursorColor = accent,
+                        autoFocus = true,
+                        selectAllOnFocus = true,
+                        onSubmit = { submitted ->
+                            isEditing = false
+                            if (submitted.isNotEmpty()) onSubmitUrl(submitted)
+                        },
+                        modifier = Modifier.weight(1f).height(40.dp)
                     )
                     IconButton(
-                        onClick = { if (textValue.text.isNotEmpty()) textValue = TextFieldValue("") else isEditing = false },
+                        onClick = { if (textValue.isNotEmpty()) textValue = "" else isEditing = false },
                         modifier = Modifier.size(28.dp)
                     ) {
                         Icon(Icons.Rounded.Close, "Clear", tint = TextSecondary, modifier = Modifier.size(16.dp))
                     }
                 } else {
-                    val displayUrl = if (tab.isHomePage) "Search or enter URL" else AdBlocker.extractHost(tab.url) ?: tab.url
+                    val displayUrl = if (tab.isHomePage) "Private search or URL" else AdBlocker.extractHost(tab.url) ?: tab.url
                     Text(
                         text = displayUrl,
                         color = if (tab.isHomePage) TextTertiary else TextPrimary,
@@ -261,13 +251,13 @@ fun BottomBrowserToolbar(
                         modifier = Modifier.weight(1f)
                     )
 
-                    // Unified Shield & VPN Privacy Pill (always accessible!)
+                    // Unified Ghost Score + Shield & VPN Privacy Pill
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(9.dp))
                             .background(
                                 when {
-                                    isPrivacyProtected -> EmeraldGlow
+                                    isPrivacyProtected || privacyScore.tier == GhostTier.GHOST -> EmeraldGlow
                                     isAdBlockSiteAllowed -> BorderSubtle
                                     else -> CyanGlow
                                 }
@@ -280,17 +270,19 @@ fun BottomBrowserToolbar(
                             Box(modifier = Modifier.size(5.dp).clip(CircleShape).background(EmeraldSuccess))
                             Spacer(modifier = Modifier.width(4.dp))
                         }
-                        Icon(Icons.Rounded.Shield, "Privacy & Shield", tint = shieldTint, modifier = Modifier.size(14.dp))
-                        if (tab.blockedCount > 0 && !isAdBlockSiteAllowed) {
-                            Spacer(modifier = Modifier.width(3.dp))
-                            Text(
-                                text = tab.blockedCount.toString(),
-                                color = shieldTint,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                style = TextStyle(fontFeatureSettings = "tnum")
-                            )
-                        }
+                        Icon(Icons.Rounded.Shield, "Ghost Privacy Shield", tint = shieldTint, modifier = Modifier.size(14.dp))
+                        Spacer(modifier = Modifier.width(3.dp))
+                        Text(
+                            text = if (tab.blockedCount > 0 && !isAdBlockSiteAllowed) {
+                                tab.blockedCount.toString()
+                            } else {
+                                privacyScore.score.toString()
+                            },
+                            color = shieldTint,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            style = TextStyle(fontFeatureSettings = "tnum")
+                        )
                     }
 
                     if (!tab.isHomePage) {
@@ -308,28 +300,30 @@ fun BottomBrowserToolbar(
             }
         }
 
-        // Bottom One-Handed Navigation Controls
+        // Bottom One-Handed Navigation Controls (including 1-tap Burn / Nuke)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(46.dp)
-                .padding(horizontal = 8.dp),
+                .padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            IconButton(onClick = onBack, enabled = tab.canGoBack || !tab.isHomePage) {
+            IconButton(onClick = onBack, enabled = tab.canGoBack || !tab.isHomePage, modifier = Modifier.size(40.dp)) {
                 Icon(
                     Icons.AutoMirrored.Rounded.ArrowBack,
                     "Back",
-                    tint = if (tab.canGoBack || !tab.isHomePage) TextPrimary else TextTertiary
+                    tint = if (tab.canGoBack || !tab.isHomePage) TextPrimary else TextTertiary,
+                    modifier = Modifier.size(21.dp)
                 )
             }
 
-            IconButton(onClick = onForward, enabled = tab.canGoForward) {
+            IconButton(onClick = onForward, enabled = tab.canGoForward, modifier = Modifier.size(40.dp)) {
                 Icon(
                     Icons.AutoMirrored.Rounded.ArrowForward,
                     "Forward",
-                    tint = if (tab.canGoForward) TextPrimary else TextTertiary
+                    tint = if (tab.canGoForward) TextPrimary else TextTertiary,
+                    modifier = Modifier.size(21.dp)
                 )
             }
 
@@ -345,15 +339,15 @@ fun BottomBrowserToolbar(
                         RoundedCornerShape(18.dp)
                     )
                     .clickable { onOpenDownloads() }
-                    .padding(horizontal = 12.dp),
+                    .padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (activeDownloadCount > 0) {
                     Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(ElectricCyan))
-                    Spacer(modifier = Modifier.width(6.dp))
-                } else {
-                    Icon(Icons.Rounded.Download, "Downloads", tint = TextSecondary, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(5.dp))
+                } else {
+                    Icon(Icons.Rounded.Download, "Downloads", tint = TextSecondary, modifier = Modifier.size(15.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
                 }
                 AnimatedContent(
                     targetState = when {
@@ -366,7 +360,7 @@ fun BottomBrowserToolbar(
                     Text(
                         text = label,
                         color = if (activeDownloadCount > 0) ElectricCyan else TextSecondary,
-                        fontSize = 12.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         style = TextStyle(fontFeatureSettings = "tnum")
@@ -374,27 +368,37 @@ fun BottomBrowserToolbar(
                 }
             }
 
+            // 1-Tap Burn / Nuke Button
+            IconButton(onClick = onBurnAll, modifier = Modifier.size(38.dp)) {
+                Icon(
+                    Icons.Rounded.LocalFireDepartment,
+                    contentDescription = "Burn all browsing data",
+                    tint = CrimsonError,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+
             // Tab Counter Badge
             Box(
-                modifier = Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)).clickable { onOpenTabs() },
+                modifier = Modifier.size(38.dp).clip(RoundedCornerShape(10.dp)).clickable { onOpenTabs() },
                 contentAlignment = Alignment.Center
             ) {
                 Box(
-                    modifier = Modifier.size(23.dp).border(1.8.dp, accent, RoundedCornerShape(6.dp)),
+                    modifier = Modifier.size(22.dp).border(1.8.dp, accent, RoundedCornerShape(6.dp)),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = if (tabCount > 99) "∞" else tabCount.toString(),
                         color = accent,
-                        fontSize = 11.sp,
+                        fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
                         style = TextStyle(fontFeatureSettings = "tnum")
                     )
                 }
             }
 
-            IconButton(onClick = onOpenMenu) {
-                Icon(Icons.Rounded.MoreVert, "Menu", tint = TextPrimary)
+            IconButton(onClick = onOpenMenu, modifier = Modifier.size(38.dp)) {
+                Icon(Icons.Rounded.MoreVert, "Menu", tint = TextPrimary, modifier = Modifier.size(21.dp))
             }
         }
     }

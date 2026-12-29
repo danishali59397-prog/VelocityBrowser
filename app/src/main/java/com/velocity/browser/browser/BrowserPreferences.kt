@@ -38,6 +38,13 @@ class BrowserPreferences(private val context: Context) {
         val ALLOWLISTED_SITES = stringSetPreferencesKey("allowlisted_sites")
         val FILTER_LIST_URL = stringPreferencesKey("filter_list_url")
         val HTTPS_ONLY = booleanPreferencesKey("https_only_mode")
+        val GHOST_PRIVACY = booleanPreferencesKey("ghost_privacy_enabled")
+        val ANTI_FINGERPRINT = booleanPreferencesKey("anti_fingerprint_enabled")
+        val WEBRTC_BLOCK = booleanPreferencesKey("webrtc_block_enabled")
+        val STRIP_TRACKING_PARAMS = booleanPreferencesKey("strip_tracking_params_enabled")
+        val SCREEN_STEALTH = booleanPreferencesKey("screen_stealth_enabled")
+        val AUTO_WIPE_ON_EXIT = booleanPreferencesKey("auto_wipe_on_exit")
+        val NETWORK_SUGGESTIONS = booleanPreferencesKey("network_suggestions_enabled")
         val FORCE_DARK = booleanPreferencesKey("force_dark_web_pages")
         val DESKTOP_DEFAULT = booleanPreferencesKey("desktop_mode_default")
         val LITE_MODE = booleanPreferencesKey("lite_mode_enabled")
@@ -74,6 +81,13 @@ class BrowserPreferences(private val context: Context) {
                 filterListUrl = prefs[Keys.FILTER_LIST_URL]?.takeIf { it.isNotBlank() }
                     ?: AdBlocker.DEFAULT_EASYLIST_URL,
                 httpsOnlyMode = prefs[Keys.HTTPS_ONLY] ?: true,
+                ghostPrivacyEnabled = prefs[Keys.GHOST_PRIVACY] ?: true,
+                antiFingerprintEnabled = prefs[Keys.ANTI_FINGERPRINT] ?: true,
+                webrtcBlockEnabled = prefs[Keys.WEBRTC_BLOCK] ?: true,
+                stripTrackingParamsEnabled = prefs[Keys.STRIP_TRACKING_PARAMS] ?: true,
+                screenStealthEnabled = prefs[Keys.SCREEN_STEALTH] ?: true,
+                autoWipeOnExit = prefs[Keys.AUTO_WIPE_ON_EXIT] ?: false,
+                networkSuggestionsEnabled = prefs[Keys.NETWORK_SUGGESTIONS] ?: false,
                 forceDarkWebPages = prefs[Keys.FORCE_DARK] ?: true,
                 desktopModeDefault = prefs[Keys.DESKTOP_DEFAULT] ?: false,
                 liteModeEnabled = prefs[Keys.LITE_MODE] ?: false,
@@ -132,6 +146,34 @@ class BrowserPreferences(private val context: Context) {
 
     suspend fun setHttpsOnlyMode(enabled: Boolean) {
         context.velocityDataStore.edit { it[Keys.HTTPS_ONLY] = enabled }
+    }
+
+    suspend fun setGhostPrivacyEnabled(enabled: Boolean) {
+        context.velocityDataStore.edit { it[Keys.GHOST_PRIVACY] = enabled }
+    }
+
+    suspend fun setAntiFingerprintEnabled(enabled: Boolean) {
+        context.velocityDataStore.edit { it[Keys.ANTI_FINGERPRINT] = enabled }
+    }
+
+    suspend fun setWebrtcBlockEnabled(enabled: Boolean) {
+        context.velocityDataStore.edit { it[Keys.WEBRTC_BLOCK] = enabled }
+    }
+
+    suspend fun setStripTrackingParamsEnabled(enabled: Boolean) {
+        context.velocityDataStore.edit { it[Keys.STRIP_TRACKING_PARAMS] = enabled }
+    }
+
+    suspend fun setScreenStealthEnabled(enabled: Boolean) {
+        context.velocityDataStore.edit { it[Keys.SCREEN_STEALTH] = enabled }
+    }
+
+    suspend fun setAutoWipeOnExit(enabled: Boolean) {
+        context.velocityDataStore.edit { it[Keys.AUTO_WIPE_ON_EXIT] = enabled }
+    }
+
+    suspend fun setNetworkSuggestionsEnabled(enabled: Boolean) {
+        context.velocityDataStore.edit { it[Keys.NETWORK_SUGGESTIONS] = enabled }
     }
 
     suspend fun setForceDarkWebPages(enabled: Boolean) {

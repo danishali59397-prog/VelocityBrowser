@@ -17,8 +17,10 @@ import android.webkit.WebSettings
 import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.webkit.WebViewDatabase
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import androidx.webkit.ProfileStore
+import androidx.webkit.ScriptHandler
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -26,8 +28,12 @@ import com.velocity.browser.adblock.AdBlocker
 import com.velocity.browser.adblock.DetectedMedia
 import com.velocity.browser.adblock.MediaSniffer
 import com.velocity.browser.downloader.DownloadRequest
+import com.velocity.browser.privacy.AntiFingerprintShield
+import com.velocity.browser.privacy.UrlSanitizer
 import java.io.ByteArrayInputStream
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.random.Random
 
 /**
  * Custom WebView subclass supporting Background Audio Play by keeping rendering visibility active
@@ -52,6 +58,7 @@ interface WebViewCallbacks {
     fun onProgressChanged(tabId: String, progress: Int, canBack: Boolean, canForward: Boolean)
     fun onTitleChanged(tabId: String, title: String)
     fun onAdBlocked(tabId: String)
+    fun onParamsStripped(tabId: String, count: Int)
     fun onMediaDetected(tabId: String, media: DetectedMedia)
     fun onDownloadRequested(tabId: String, request: DownloadRequest)
     fun onOpenNewTab(url: String, incognito: Boolean)
@@ -64,12 +71,12 @@ interface WebViewCallbacks {
 
 /**
  * Manages live hardware-accelerated WebView + SwipeRefreshLayout instances with:
+ * - Zero-Tracking / Ghost Privacy (Safe Browsing off, X-Requested-With stripped, 3P cookies off)
+ * - Anti-Fingerprinting + WebRTC leak protection (document-start JS)
+ * - URL tracking parameter stripping, Sec-GPC/DNT injection, and cross-origin Referer removal
  * - Smart Tab Hibernation (keeps at most [MAX_HOT_TABS] warm WebViews in RAM, freezes older tabs)
- * - Incognito Multi-Profile isolation
- * - Lite / Data Saver Mode (blocks heavy images/autoplay)
- * - Aggressive anti-popunder & fake-redirect shield
- * - Passive media + HLS (.m3u8) sniffer
- * - Fullscreen HTML5 video + JS seek/2x speed helpers + Background Audio support
+ * - Incognito Multi-Profile isolation & instant Burn/Nuke wipe
+ * - Lite / Data Saver Mode, anti-popunder shield, media + HLS (.m3u8) sniffer, fullscreen video
  */
 class WebViewManager(
     private val context: Context,
@@ -78,13 +85,29 @@ class WebViewManager(
 ) {
     private val webViews = ConcurrentHashMap<String, VelocityWebView>()
     private val containers = ConcurrentHashMap<String, SwipeRefreshLayout>()
+    private val scriptHandlers = ConcurrentHashMap<String, ScriptHandler>()
     private val incognitoTabIds = ConcurrentHashMap.newKeySet<String>()
     private val lastPageUrls = ConcurrentHashMap<String, String>()
     private val pendingRestoreScroll = ConcurrentHashMap<String, Int>()
     private val hotTabOrder = ArrayDeque<String>()
 
     @Volatile
+    private var sessionFingerprintSeed: Int = Random.nextInt(1, 32767)
+
+    @Volatile
     var httpsOnlyMode: Boolean = true
+
+    @Volatile
+    var ghostPrivacyEnabled: Boolean = true
+
+    @Volatile
+    var antiFingerprintEnabled: Boolean = true
+
+    @Volatile
+    var webrtcBlockEnabled: Boolean = true
+
+    @Volatile
+    var stripTrackingParamsEnabled: Boolean = true
 
     @Volatile
     var forceDarkEnabled: Boolean = true
@@ -145,8 +168,11 @@ class WebViewManager(
         if (tab.isIncognito) incognitoTabIds.add(tab.id)
 
         if (!tab.isHomePage) {
-            lastPageUrls[tab.id] = tab.url
-            webView.loadUrl(normalizeForHttpsOnly(tab.url))
+            val sanitized = sanitizeIfNeeded(tab.id, tab.url)
+            val normalized = normalizeForHttpsOnly(sanitized)
+            lastPageUrls[tab.id] = normalized
+            val headers = UrlSanitizer.buildPrivacyHeaders(normalized, null, ghostPrivacyEnabled)
+            if (headers.isNotEmpty()) webView.loadUrl(normalized, headers) else webView.loadUrl(normalized)
         }
         enforceHibernationLimit(activeTabId = tab.id)
         return swipeLayout
@@ -175,6 +201,7 @@ class WebViewManager(
     }
 
     fun hibernateTab(tabId: String) {
+        removeScriptHandler(tabId)
         val wv = webViews.remove(tabId) ?: return
         val scrollY = runCatching { wv.scrollY }.getOrDefault(0)
         val swipe = containers.remove(tabId)
@@ -201,9 +228,16 @@ class WebViewManager(
 
     fun loadUrl(tabId: String, url: String) {
         val wv = webViews[tabId] ?: return
-        val normalized = normalizeForHttpsOnly(url)
+        val previousUrl = lastPageUrls[tabId]
+        val sanitized = sanitizeIfNeeded(tabId, url)
+        val normalized = normalizeForHttpsOnly(sanitized)
         lastPageUrls[tabId] = normalized
-        wv.loadUrl(normalized)
+        val headers = UrlSanitizer.buildPrivacyHeaders(normalized, previousUrl, ghostPrivacyEnabled)
+        if (headers.isNotEmpty()) {
+            wv.loadUrl(normalized, headers)
+        } else {
+            wv.loadUrl(normalized)
+        }
     }
 
     fun goBack(tabId: String): Boolean {
@@ -249,6 +283,23 @@ class WebViewManager(
         webViews.values.forEach { it.keepAudioAliveInBackground = enabled }
     }
 
+    fun updateGhostPrivacyAll(
+        ghostEnabled: Boolean,
+        antiFingerprint: Boolean,
+        webrtcBlock: Boolean,
+        stripParams: Boolean
+    ) {
+        ghostPrivacyEnabled = ghostEnabled
+        antiFingerprintEnabled = antiFingerprint
+        webrtcBlockEnabled = webrtcBlock
+        stripTrackingParamsEnabled = stripParams
+        webViews.forEach { (tabId, wv) ->
+            val isIncognito = incognitoTabIds.contains(tabId)
+            applyGhostSettings(wv, isIncognito)
+            installDocumentStartShield(tabId, wv)
+        }
+    }
+
     fun seekActiveVideo(tabId: String, deltaSeconds: Int) {
         val js = """
             (function(){
@@ -290,6 +341,7 @@ class WebViewManager(
 
     fun destroyTab(tabId: String) {
         synchronized(hotTabOrder) { hotTabOrder.remove(tabId) }
+        removeScriptHandler(tabId)
         val isIncognito = incognitoTabIds.remove(tabId)
         lastPageUrls.remove(tabId)
         pendingRestoreScroll.remove(tabId)
@@ -308,6 +360,62 @@ class WebViewManager(
         }
         if (isIncognito && incognitoTabIds.isEmpty()) {
             clearIncognitoSession()
+        }
+    }
+
+    /**
+     * 1-Tap Burn / Nuke: wipes all WebView cookies, cache, IndexedDB, LocalStorage, WebSQL,
+     * form data, SSL preferences, HTTP auth, incognito profiles, and WebView cache dirs without
+     * touching active or completed downloads. Also rotates the per-session anti-fingerprint seed.
+     */
+    fun burnAllBrowsingData() {
+        synchronized(hotTabOrder) { hotTabOrder.clear() }
+        scriptHandlers.keys.toList().forEach { removeScriptHandler(it) }
+        lastPageUrls.clear()
+        pendingRestoreScroll.clear()
+        incognitoTabIds.clear()
+
+        webViews.values.toList().forEach { wv ->
+            runCatching {
+                wv.stopLoading()
+                wv.loadUrl("about:blank")
+                wv.clearHistory()
+                wv.clearFormData()
+                wv.clearCache(true)
+                wv.clearSslPreferences()
+                wv.destroy()
+            }
+        }
+        webViews.clear()
+        containers.values.forEach { runCatching { it.removeAllViews() } }
+        containers.clear()
+
+        runCatching {
+            val cm = CookieManager.getInstance()
+            cm.removeAllCookies(null)
+            cm.flush()
+        }
+        runCatching { WebStorage.getInstance().deleteAllData() }
+        runCatching {
+            @Suppress("DEPRECATION")
+            val db = WebViewDatabase.getInstance(context)
+            db.clearFormData()
+            @Suppress("DEPRECATION")
+            db.clearHttpAuthUsernamePassword()
+        }
+        clearIncognitoSession()
+        clearCachePreservingDownloads(context.cacheDir)
+        sessionFingerprintSeed = Random.nextInt(1, 32767)
+    }
+
+    private fun clearCachePreservingDownloads(cacheDir: File?) {
+        if (cacheDir == null || !cacheDir.exists()) return
+        runCatching {
+            cacheDir.listFiles()?.forEach { child ->
+                val lower = child.name.lowercase()
+                if (lower.contains("download") || lower.contains("hls")) return@forEach
+                child.deleteRecursively()
+            }
         }
     }
 
@@ -355,7 +463,7 @@ class WebViewManager(
 
         val cm = cookieManagerForTab(tab.isIncognito)
         cm.setAcceptCookie(true)
-        cm.setAcceptThirdPartyCookies(webView, !tab.isIncognito)
+        cm.setAcceptThirdPartyCookies(webView, !(ghostPrivacyEnabled || tab.isIncognito))
 
         webView.settings.apply {
             javaScriptEnabled = true
@@ -368,18 +476,20 @@ class WebViewManager(
             setSupportMultipleWindows(true)
             javaScriptCanOpenWindowsAutomatically = false
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-            cacheMode = if (tab.isIncognito) WebSettings.LOAD_NO_CACHE else WebSettings.LOAD_DEFAULT
+            cacheMode = if (tab.isIncognito || ghostPrivacyEnabled) WebSettings.LOAD_NO_CACHE else WebSettings.LOAD_DEFAULT
             mediaPlaybackRequiresUserGesture = liteModeEnabled
             blockNetworkImage = liteModeEnabled
             loadsImagesAutomatically = !liteModeEnabled
             allowFileAccess = false
             allowContentAccess = true
             @Suppress("DEPRECATION")
-            saveFormData = !tab.isIncognito
+            saveFormData = !tab.isIncognito && !ghostPrivacyEnabled
             userAgentString = if (tab.isDesktopMode) DESKTOP_USER_AGENT else MOBILE_USER_AGENT
         }
 
         applyForceDark(webView, forceDarkEnabled)
+        applyGhostSettings(webView, tab.isIncognito)
+        installDocumentStartShield(tab.id, webView)
 
         webView.setFindListener { activeMatchOrdinal, numberOfMatches, isDoneCounting ->
             if (isDoneCounting || numberOfMatches == 0) {
@@ -484,13 +594,27 @@ class WebViewManager(
                     return true
                 }
 
-                if (httpsOnlyMode && rawUrl.startsWith("http://") && !isLocalHostUrl(rawUrl)) {
-                    val upgraded = "https://" + rawUrl.removePrefix("http://")
-                    lastPageUrls[tab.id] = upgraded
-                    view?.loadUrl(upgraded)
+                val upgraded = if (httpsOnlyMode && rawUrl.startsWith("http://") && !isLocalHostUrl(rawUrl)) {
+                    "https://" + rawUrl.removePrefix("http://")
+                } else {
+                    rawUrl
+                }
+                val cleanUrl = sanitizeIfNeeded(tab.id, upgraded)
+                val needsReloadWithPrivacy = cleanUrl != rawUrl ||
+                    (request.isForMainFrame && ghostPrivacyEnabled && UrlSanitizer.isCrossOrigin(cleanUrl, sourceUrl) && cleanUrl != sourceUrl)
+
+                if (needsReloadWithPrivacy) {
+                    val headers = UrlSanitizer.buildPrivacyHeaders(cleanUrl, sourceUrl, ghostPrivacyEnabled)
+                    lastPageUrls[tab.id] = cleanUrl
+                    if (headers.isNotEmpty()) {
+                        view?.loadUrl(cleanUrl, headers)
+                    } else {
+                        view?.loadUrl(cleanUrl)
+                    }
                     return true
                 }
-                lastPageUrls[tab.id] = rawUrl
+
+                lastPageUrls[tab.id] = cleanUrl
                 return false
             }
 
@@ -498,6 +622,15 @@ class WebViewManager(
                 val safeUrl = url.orEmpty()
                 if (safeUrl.isNotBlank() && safeUrl != "about:blank") {
                     lastPageUrls[tab.id] = safeUrl
+                }
+                // Fallback injection if WebView lacks DOCUMENT_START_SCRIPT support
+                if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                    AntiFingerprintShield.buildDocumentStartScript(
+                        sessionSeed = sessionFingerprintSeed,
+                        antiFingerprintEnabled = antiFingerprintEnabled,
+                        webrtcBlockEnabled = webrtcBlockEnabled,
+                        gpcEnabled = ghostPrivacyEnabled
+                    )?.let { view?.evaluateJavascript(it, null) }
                 }
                 callbacks.onPageStarted(tab.id, safeUrl)
             }
@@ -625,6 +758,69 @@ class WebViewManager(
                 )
             }
         }
+    }
+
+    private fun applyGhostSettings(webView: WebView, isIncognito: Boolean) {
+        val strict = ghostPrivacyEnabled || isIncognito
+        runCatching {
+            cookieManagerForTab(isIncognito).setAcceptThirdPartyCookies(webView, !strict)
+        }
+        runCatching {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.SAFE_BROWSING_ENABLE)) {
+                WebSettingsCompat.setSafeBrowsingEnabled(webView.settings, !strict)
+            }
+        }
+        applyRequestedWithHeaderPolicy(webView, strict)
+        webView.settings.cacheMode = if (strict) WebSettings.LOAD_NO_CACHE else WebSettings.LOAD_DEFAULT
+        @Suppress("DEPRECATION")
+        webView.settings.saveFormData = !strict
+    }
+
+    @SuppressLint("RestrictedApi")
+    private fun applyRequestedWithHeaderPolicy(webView: WebView, stripHeader: Boolean) {
+        runCatching {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
+                // Stop WebView from leaking X-Requested-With: com.velocity.browser to sites
+                WebSettingsCompat.setRequestedWithHeaderOriginAllowList(
+                    webView.settings,
+                    if (stripHeader) emptySet() else setOf("*")
+                )
+            }
+        }
+    }
+
+    private fun removeScriptHandler(tabId: String) {
+        val handler = scriptHandlers.remove(tabId) ?: return
+        runCatching {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                handler.remove()
+            }
+        }
+    }
+
+    private fun installDocumentStartShield(tabId: String, webView: WebView) {
+        removeScriptHandler(tabId)
+        val script = AntiFingerprintShield.buildDocumentStartScript(
+            sessionSeed = sessionFingerprintSeed,
+            antiFingerprintEnabled = antiFingerprintEnabled,
+            webrtcBlockEnabled = webrtcBlockEnabled,
+            gpcEnabled = ghostPrivacyEnabled
+        ) ?: return
+        runCatching {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                val handler = WebViewCompat.addDocumentStartJavaScript(webView, script, setOf("*"))
+                scriptHandlers[tabId] = handler
+            }
+        }
+    }
+
+    private fun sanitizeIfNeeded(tabId: String, url: String): String {
+        if (!stripTrackingParamsEnabled) return url
+        val result = UrlSanitizer.sanitize(url)
+        if (result.strippedCount > 0) {
+            callbacks.onParamsStripped(tabId, result.strippedCount)
+        }
+        return result.url
     }
 
     private fun injectMediaSnifferScript(view: WebView?) {

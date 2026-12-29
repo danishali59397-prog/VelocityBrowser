@@ -22,10 +22,16 @@ import com.velocity.browser.media.HlsVariant
 import com.velocity.browser.privacy.CustomProxyConfig
 import com.velocity.browser.privacy.PrivacyMode
 import com.velocity.browser.privacy.PrivacyProxyManager
+import com.velocity.browser.privacy.PrivacyScoreCalculator
+import com.velocity.browser.privacy.PrivacyScoreReport
 import com.velocity.browser.privacy.PrivacyServerProfile
 import com.velocity.browser.privacy.PrivacyTelemetry
 import com.velocity.browser.privacy.PrivacyVpnService
+import com.velocity.browser.privacy.UrlSanitizer
 import com.velocity.browser.privacy.VpnConnectionState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,8 +41,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 
 data class FullscreenVideoState(
@@ -61,6 +69,7 @@ class BrowserController(
 ) : ViewModel(), WebViewCallbacks {
 
     private val appContext = context.applicationContext
+    private val wipeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val webViewManager = WebViewManager(appContext, adBlocker, this)
 
     val settings: StateFlow<BrowserSettings> = preferences.settingsFlow
@@ -118,6 +127,20 @@ class BrowserController(
     private val _totalAdsBlocked = MutableStateFlow(0L)
     val totalAdsBlocked: StateFlow<Long> = _totalAdsBlocked.asStateFlow()
 
+    private val _trackersStrippedTotal = MutableStateFlow(0L)
+    val trackersStrippedTotal: StateFlow<Long> = _trackersStrippedTotal.asStateFlow()
+
+    val privacyScore: StateFlow<PrivacyScoreReport> = combine(
+        settings,
+        _privacyTelemetry
+    ) { s, t ->
+        PrivacyScoreCalculator.evaluate(s, t.state == VpnConnectionState.CONNECTED)
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.Eagerly,
+        PrivacyScoreCalculator.evaluate(BrowserSettings(), isVpnOrProxyConnected = false)
+    )
+
     private val _isTestingLatency = MutableStateFlow(false)
     val isTestingLatency: StateFlow<Boolean> = _isTestingLatency.asStateFlow()
 
@@ -134,6 +157,7 @@ class BrowserController(
         viewModelScope.launch {
             PrivacyVpnService.telemetry.collect { vpn ->
                 val s = settings.value
+                val stripped = _trackersStrippedTotal.value
                 if (s.privacyMode == PrivacyMode.CUSTOM_PROXY && s.customProxy.isValid) {
                     _privacyTelemetry.update {
                         it.copy(
@@ -141,11 +165,15 @@ class BrowserController(
                             mode = PrivacyMode.CUSTOM_PROXY,
                             activeProfile = s.privacyProfile,
                             dnsQueriesHandled = vpn.dnsQueriesHandled,
-                            dnsAdsBlocked = vpn.dnsAdsBlocked
+                            dnsAdsBlocked = vpn.dnsAdsBlocked,
+                            trackersStrippedCount = stripped
                         )
                     }
                 } else {
-                    _privacyTelemetry.value = vpn.copy(activeProfile = s.privacyProfile)
+                    _privacyTelemetry.value = vpn.copy(
+                        activeProfile = s.privacyProfile,
+                        trackersStrippedCount = stripped
+                    )
                 }
                 refreshBlockedTotals()
             }
@@ -160,6 +188,12 @@ class BrowserController(
                 }
                 webViewManager.httpsOnlyMode = s.httpsOnlyMode
                 webViewManager.defaultThreadCount = s.defaultThreadCount
+                webViewManager.updateGhostPrivacyAll(
+                    ghostEnabled = s.ghostPrivacyEnabled,
+                    antiFingerprint = s.antiFingerprintEnabled,
+                    webrtcBlock = s.webrtcBlockEnabled,
+                    stripParams = s.stripTrackingParamsEnabled
+                )
                 webViewManager.updateForceDarkAll(s.forceDarkWebPages)
                 webViewManager.updateLiteModeAll(s.liteModeEnabled)
                 webViewManager.updateBackgroundAudioAll(s.backgroundAudioEnabled)
@@ -279,8 +313,13 @@ class BrowserController(
     }
 
     fun openUrlOrSearch(rawInput: String, targetTabId: String = _activeTabId.value) {
-        val resolved = resolveInputToUrl(rawInput, settings.value.searchEngine, settings.value.httpsOnlyMode)
-        if (resolved.isBlank()) return
+        val rawResolved = resolveInputToUrl(rawInput, settings.value.searchEngine, settings.value.httpsOnlyMode)
+        if (rawResolved.isBlank()) return
+        val resolved = if (settings.value.stripTrackingParamsEnabled) {
+            val res = UrlSanitizer.sanitize(rawResolved)
+            if (res.strippedCount > 0) onParamsStripped(targetTabId, res.strippedCount)
+            res.url
+        } else rawResolved
         updateTab(targetTabId) {
             it.copy(
                 url = resolved,
@@ -305,9 +344,15 @@ class BrowserController(
             _pendingProtectedIncognito.value = true
             return
         }
-        val resolvedUrl = if (url.isNotBlank()) {
+        val rawResolved = if (url.isNotBlank()) {
             resolveInputToUrl(url, settings.value.searchEngine, settings.value.httpsOnlyMode)
         } else ""
+        var strippedNow = 0
+        val resolvedUrl = if (rawResolved.isNotBlank() && settings.value.stripTrackingParamsEnabled) {
+            val res = UrlSanitizer.sanitize(rawResolved)
+            strippedNow = res.strippedCount
+            res.url
+        } else rawResolved
         val tab = BrowserTab(
             url = resolvedUrl,
             title = if (resolvedUrl.isBlank()) {
@@ -315,8 +360,13 @@ class BrowserController(
             } else resolvedUrl,
             isIncognito = incognito,
             isDesktopMode = settings.value.desktopModeDefault,
-            isSecure = resolvedUrl.startsWith("https://")
+            isSecure = resolvedUrl.startsWith("https://"),
+            strippedParamsCount = strippedNow
         )
+        if (strippedNow > 0) {
+            val total = _trackersStrippedTotal.updateAndGet { it + strippedNow }
+            _privacyTelemetry.update { it.copy(trackersStrippedCount = total) }
+        }
         _tabs.update { it + tab }
         _activeTabId.value = tab.id
         _currentScreen.value = AppScreen.BROWSER
@@ -374,6 +424,32 @@ class BrowserController(
         val incognitoIds = _tabs.value.filter { it.isIncognito }.map { it.id }
         incognitoIds.forEach { closeTab(it) }
         if (incognitoIds.isNotEmpty()) _messages.tryEmit("Private session cleared")
+    }
+
+    /**
+     * 1-Tap Burn / Nuke: destroys all WebView cookies, cache, storage, form data, open tabs,
+     * and browsing history immediately while keeping Bookmarks and Downloads intact.
+     */
+    fun burnAllData(silent: Boolean = false) {
+        _fullscreenVideo.value = null
+        _isFindBarVisible.value = false
+        webViewManager.burnAllBrowsingData()
+        val freshTab = BrowserTab(
+            isIncognito = false,
+            isDesktopMode = settings.value.desktopModeDefault,
+            title = "New Tab"
+        )
+        _tabs.value = listOf(freshTab)
+        _activeTabId.value = freshTab.id
+        _isCurrentBookmarked.value = false
+        _currentScreen.value = AppScreen.BROWSER
+        wipeScope.launch {
+            runCatching { repository.clearHistory() }
+            runCatching { repository.saveSessionTabs(emptyList(), "") }
+        }
+        if (!silent) {
+            _messages.tryEmit("Session burned — cookies, cache, storage, tabs & history wiped")
+        }
     }
 
     fun goHome() {
@@ -788,6 +864,13 @@ class BrowserController(
     fun setAdBlockEnabled(enabled: Boolean) = viewModelScope.launch { preferences.setAdBlockEnabled(enabled) }
     fun setPopupBlockerEnabled(enabled: Boolean) = viewModelScope.launch { preferences.setPopupBlockerEnabled(enabled) }
     fun setHttpsOnlyMode(enabled: Boolean) = viewModelScope.launch { preferences.setHttpsOnlyMode(enabled) }
+    fun setGhostPrivacyEnabled(enabled: Boolean) = viewModelScope.launch { preferences.setGhostPrivacyEnabled(enabled) }
+    fun setAntiFingerprintEnabled(enabled: Boolean) = viewModelScope.launch { preferences.setAntiFingerprintEnabled(enabled) }
+    fun setWebrtcBlockEnabled(enabled: Boolean) = viewModelScope.launch { preferences.setWebrtcBlockEnabled(enabled) }
+    fun setStripTrackingParamsEnabled(enabled: Boolean) = viewModelScope.launch { preferences.setStripTrackingParamsEnabled(enabled) }
+    fun setScreenStealthEnabled(enabled: Boolean) = viewModelScope.launch { preferences.setScreenStealthEnabled(enabled) }
+    fun setAutoWipeOnExit(enabled: Boolean) = viewModelScope.launch { preferences.setAutoWipeOnExit(enabled) }
+    fun setNetworkSuggestionsEnabled(enabled: Boolean) = viewModelScope.launch { preferences.setNetworkSuggestionsEnabled(enabled) }
     fun setForceDarkWebPages(enabled: Boolean) = viewModelScope.launch { preferences.setForceDarkWebPages(enabled) }
     fun setDesktopModeDefault(enabled: Boolean) = viewModelScope.launch { preferences.setDesktopModeDefault(enabled) }
     fun setLiteModeEnabled(enabled: Boolean) = viewModelScope.launch { preferences.setLiteModeEnabled(enabled) }
@@ -853,6 +936,13 @@ class BrowserController(
     override fun onAdBlocked(tabId: String) {
         updateTab(tabId) { it.copy(blockedCount = it.blockedCount + 1) }
         refreshBlockedTotals()
+    }
+
+    override fun onParamsStripped(tabId: String, count: Int) {
+        if (count <= 0) return
+        val total = _trackersStrippedTotal.updateAndGet { it + count }
+        _privacyTelemetry.update { it.copy(trackersStrippedCount = total) }
+        updateTab(tabId) { it.copy(strippedParamsCount = it.strippedParamsCount + count) }
     }
 
     override fun onMediaDetected(tabId: String, media: DetectedMedia) {

@@ -24,6 +24,8 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FindInPage
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.LocalFireDepartment
+import androidx.compose.material.icons.rounded.PhonelinkLock
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
@@ -45,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.velocity.browser.browser.BrowserTab
 import com.velocity.browser.ui.theme.BorderSubtle
+import com.velocity.browser.ui.theme.CrimsonError
 import com.velocity.browser.ui.theme.CyanGlow
 import com.velocity.browser.ui.theme.ElectricCyan
 import com.velocity.browser.ui.theme.EmeraldGlow
@@ -64,6 +67,7 @@ fun QuickMenuSheet(
     liteModeEnabled: Boolean,
     backgroundAudioEnabled: Boolean,
     isPrivacyProtected: Boolean,
+    screenStealthEnabled: Boolean,
     isSiteShieldPaused: Boolean,
     onDismiss: () -> Unit,
     onNewTab: () -> Unit,
@@ -78,6 +82,8 @@ fun QuickMenuSheet(
     onToggleLiteMode: () -> Unit,
     onToggleBgAudio: () -> Unit,
     onOpenPrivacyCenter: () -> Unit,
+    onToggleScreenStealth: () -> Unit,
+    onBurnAll: () -> Unit,
     onToggleSiteShield: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
@@ -128,7 +134,7 @@ fun QuickMenuSheet(
                 MenuTile(Icons.Rounded.Headphones, if (backgroundAudioEnabled) "Audio On" else "Bg Audio", Modifier.weight(1f), highlighted = backgroundAudioEnabled) { onToggleBgAudio(); onDismiss() }
                 MenuTile(
                     icon = Icons.Rounded.Security,
-                    label = if (isPrivacyProtected) "VPN On" else "VPN / DNS",
+                    label = if (isPrivacyProtected) "VPN On" else "Ghost Hub",
                     modifier = Modifier.weight(1f),
                     highlighted = isPrivacyProtected,
                     accentColor = EmeraldSuccess
@@ -137,6 +143,20 @@ fun QuickMenuSheet(
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 MenuTile(Icons.Rounded.Shield, if (isSiteShieldPaused) "Shield Off" else "Shield ${tab.blockedCount}", Modifier.weight(1f), highlighted = !isSiteShieldPaused) { onToggleSiteShield(); onDismiss() }
+                MenuTile(
+                    icon = Icons.Rounded.PhonelinkLock,
+                    label = if (screenStealthEnabled) "Stealth On" else "Stealth",
+                    modifier = Modifier.weight(1f),
+                    highlighted = screenStealthEnabled,
+                    accentColor = EmeraldSuccess
+                ) { onToggleScreenStealth(); onDismiss() }
+                MenuTile(
+                    icon = Icons.Rounded.LocalFireDepartment,
+                    label = "Burn All",
+                    modifier = Modifier.weight(1f),
+                    highlighted = true,
+                    accentColor = CrimsonError
+                ) { onBurnAll(); onDismiss() }
                 MenuTile(Icons.Rounded.Settings, "Settings", Modifier.weight(1f)) { onOpenSettings(); onDismiss() }
             }
         }
@@ -153,7 +173,11 @@ private fun MenuTile(
     tint: Color = if (highlighted) accentColor else TextPrimary,
     onClick: () -> Unit
 ) {
-    val glow = if (accentColor == EmeraldSuccess) EmeraldGlow else CyanGlow
+    val glow = when (accentColor) {
+        EmeraldSuccess -> EmeraldGlow
+        CrimsonError -> CrimsonError.copy(alpha = 0.16f)
+        else -> CyanGlow
+    }
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(14.dp))

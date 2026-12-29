@@ -18,20 +18,20 @@ import java.net.Proxy
 import java.util.concurrent.TimeUnit
 
 enum class DohProvider(val id: String, val displayName: String) {
-    OFF("off", "System DNS"),
-    CLOUDFLARE("cloudflare", "Cloudflare (1.1.1.1)"),
+    QUAD9("quad9", "Quad9 (No-Log)"),
     ADGUARD("adguard", "AdGuard Shield"),
-    QUAD9("quad9", "Quad9 (9.9.9.9)"),
-    GOOGLE("google", "Google (8.8.8.8)");
+    CLOUDFLARE("cloudflare", "Cloudflare (1.1.1.1)"),
+    GOOGLE("google", "Google (Opt-In)"),
+    OFF("off", "System DNS");
 
     companion object {
         fun fromId(id: String?): DohProvider =
-            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: OFF
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: QUAD9
 
         fun fromProfile(profile: PrivacyServerProfile): DohProvider = when (profile) {
-            PrivacyServerProfile.CLOUDFLARE -> CLOUDFLARE
-            PrivacyServerProfile.ADGUARD -> ADGUARD
             PrivacyServerProfile.QUAD9 -> QUAD9
+            PrivacyServerProfile.ADGUARD -> ADGUARD
+            PrivacyServerProfile.CLOUDFLARE -> CLOUDFLARE
             PrivacyServerProfile.GOOGLE -> GOOGLE
         }
     }
@@ -39,8 +39,8 @@ enum class DohProvider(val id: String, val displayName: String) {
 
 /**
  * Shared high-throughput OkHttpClient pool tuned for parallel HTTP/2 & HTTP/1.1 downloads,
- * supporting toggleable DNS-over-HTTPS (Cloudflare / AdGuard / Quad9 / Google) and optional
- * custom HTTP/SOCKS5 proxy (bypassed by default on downloads to preserve full speed).
+ * defaulting to zero-log non-Google Quad9 DNS-over-HTTPS with AdGuard/Cloudflare options
+ * and optional custom HTTP/SOCKS5/Orbot proxy (bypassed by default on downloads).
  */
 object HttpClientProvider {
     private val sharedPool = ConnectionPool(
@@ -63,16 +63,16 @@ object HttpClientProvider {
     }
 
     @Volatile
-    private var currentProvider: DohProvider = DohProvider.OFF
+    private var currentProvider: DohProvider = DohProvider.QUAD9
 
     @Volatile
     private var currentProxy: CustomProxyConfig? = null
 
     @Volatile
-    private var _downloadClient: OkHttpClient = buildClient(DohProvider.OFF, null, 30, 20)
+    private var _downloadClient: OkHttpClient = buildClient(DohProvider.QUAD9, null, 30, 20)
 
     @Volatile
-    private var _probeClient: OkHttpClient = buildClient(DohProvider.OFF, null, 15, 15)
+    private var _probeClient: OkHttpClient = buildClient(DohProvider.QUAD9, null, 15, 15)
 
     val downloadClient: OkHttpClient
         get() = _downloadClient

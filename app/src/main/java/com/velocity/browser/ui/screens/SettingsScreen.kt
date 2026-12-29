@@ -67,6 +67,13 @@ fun SettingsScreen(
     onCosmeticFilteringChanged: (Boolean) -> Unit,
     onPopupBlockerChanged: (Boolean) -> Unit,
     onHttpsOnlyChanged: (Boolean) -> Unit,
+    onGhostPrivacyChanged: (Boolean) -> Unit,
+    onAntiFingerprintChanged: (Boolean) -> Unit,
+    onWebrtcBlockChanged: (Boolean) -> Unit,
+    onStripParamsChanged: (Boolean) -> Unit,
+    onScreenStealthChanged: (Boolean) -> Unit,
+    onAutoWipeChanged: (Boolean) -> Unit,
+    onNetworkSuggestionsChanged: (Boolean) -> Unit,
     onOpenPrivacyCenter: () -> Unit,
     onForceDarkChanged: (Boolean) -> Unit,
     onDesktopDefaultChanged: (Boolean) -> Unit,
@@ -145,7 +152,13 @@ fun SettingsScreen(
                     )
 
                     Spacer(modifier = Modifier.height(6.dp))
-                    Text("DNS-over-HTTPS (DoH) for Downloads", color = TextPrimary, fontSize = 14.sp)
+                    Text("DNS-over-HTTPS (DoH) — Zero-Log Default", color = TextPrimary, fontSize = 14.sp)
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        "Quad9 (Swiss no-log) is default — Mullvad discontinued public DoH on Nov 2, 2026 and recommends Quad9.",
+                        color = TextSecondary,
+                        fontSize = 10.sp
+                    )
                     Spacer(modifier = Modifier.height(6.dp))
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         DohProvider.entries.chunked(3).forEach { rowProviders ->
@@ -157,11 +170,11 @@ fun SettingsScreen(
                                     val selected = settings.dohProvider == provider
                                     Text(
                                         text = when (provider) {
-                                            DohProvider.OFF -> "System"
-                                            DohProvider.CLOUDFLARE -> "1.1.1.1"
-                                            DohProvider.ADGUARD -> "AdGuard"
                                             DohProvider.QUAD9 -> "Quad9"
-                                            DohProvider.GOOGLE -> "8.8.8.8"
+                                            DohProvider.ADGUARD -> "AdGuard"
+                                            DohProvider.CLOUDFLARE -> "1.1.1.1"
+                                            DohProvider.GOOGLE -> "8.8.8.8*"
+                                            DohProvider.OFF -> "System"
                                         },
                                         color = if (selected) ElectricCyan else TextSecondary,
                                         fontSize = 12.sp,
@@ -194,7 +207,7 @@ fun SettingsScreen(
             }
 
             item {
-                SectionCard(title = "Privacy, Shield & Lock") {
+                SectionCard(title = "Ghost Zero-Tracking & Screen Privacy") {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -207,13 +220,55 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Privacy DNS Shield & Proxy", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                            Text("1-tap DoH VPN, custom SOCKS5/HTTP proxy & EasyList rules", color = TextSecondary, fontSize = 11.sp)
+                            Text("Ghost Privacy Hub & Orbot/Tor Proxy", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Privacy score, DoH VPN, SOCKS5/Tor proxy & EasyList rules", color = TextSecondary, fontSize = 11.sp)
                         }
                         Spacer(modifier = Modifier.width(8.dp))
                         Text("Open", color = ElectricCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                     Spacer(modifier = Modifier.height(6.dp))
+                    SettingToggleRow(
+                        title = "Zero-Google Ghost Mode",
+                        subtitle = "Disables Safe Browsing, 3P cookies, X-Requested-With & sends GPC/DNT",
+                        checked = settings.ghostPrivacyEnabled,
+                        onCheckedChange = onGhostPrivacyChanged
+                    )
+                    SettingToggleRow(
+                        title = "Anti-Fingerprint JS Shield",
+                        subtitle = "Randomizes Canvas/WebGL/Audio & normalizes CPU/RAM entropy",
+                        checked = settings.antiFingerprintEnabled,
+                        onCheckedChange = onAntiFingerprintChanged
+                    )
+                    SettingToggleRow(
+                        title = "Block WebRTC IP Leaks",
+                        subtitle = "Neutralizes RTCPeerConnection & STUN/TURN local IP exposure",
+                        checked = settings.webrtcBlockEnabled,
+                        onCheckedChange = onWebrtcBlockChanged
+                    )
+                    SettingToggleRow(
+                        title = "Strip Tracking URL Parameters",
+                        subtitle = "Removes utm_*, gclid, fbclid, igshid, yclid, si, ref before load",
+                        checked = settings.stripTrackingParamsEnabled,
+                        onCheckedChange = onStripParamsChanged
+                    )
+                    SettingToggleRow(
+                        title = "Screen Stealth (FLAG_SECURE)",
+                        subtitle = "Blacks out Recents preview & blocks screenshots/capture",
+                        checked = settings.screenStealthEnabled,
+                        onCheckedChange = onScreenStealthChanged
+                    )
+                    SettingToggleRow(
+                        title = "Auto-Wipe Session on Exit",
+                        subtitle = "Destroys cookies, cache, storage, tabs & history when closing app",
+                        checked = settings.autoWipeOnExit,
+                        onCheckedChange = onAutoWipeChanged
+                    )
+                    SettingToggleRow(
+                        title = "Network Search Suggestions",
+                        subtitle = "Off by default so keystrokes never leave your phone",
+                        checked = settings.networkSuggestionsEnabled,
+                        onCheckedChange = onNetworkSuggestionsChanged
+                    )
                     SettingToggleRow(
                         title = "Ad & Tracker Blocker",
                         subtitle = "Fast HashSet domain, DNS & URL pattern filter",
@@ -256,25 +311,32 @@ fun SettingsScreen(
 
             item {
                 SectionCard(title = "Performance, Media & Display") {
-                    Text("Default Search Engine", color = TextPrimary, fontSize = 14.sp)
+                    Text("Default Search Engine (Private First)", color = TextPrimary, fontSize = 14.sp)
                     Spacer(modifier = Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        SearchEngine.entries.forEach { engine ->
-                            val selected = settings.searchEngine == engine
-                            Text(
-                                text = engine.displayName,
-                                color = if (selected) ElectricCyan else TextSecondary,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(if (selected) CyanGlow else SurfaceElevated)
-                                    .border(1.dp, if (selected) ElectricCyan else BorderSubtle, RoundedCornerShape(12.dp))
-                                    .clickable { onSearchEngineChanged(engine) }
-                                    .padding(vertical = 10.dp, horizontal = 12.dp)
-                            )
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SearchEngine.entries.chunked(2).forEach { rowEngines ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                rowEngines.forEach { engine ->
+                                    val selected = settings.searchEngine == engine
+                                    Text(
+                                        text = engine.displayName,
+                                        color = if (selected) ElectricCyan else TextSecondary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(if (selected) CyanGlow else SurfaceElevated)
+                                            .border(1.dp, if (selected) ElectricCyan else BorderSubtle, RoundedCornerShape(12.dp))
+                                            .clickable { onSearchEngineChanged(engine) }
+                                            .padding(vertical = 10.dp, horizontal = 8.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                     Spacer(modifier = Modifier.height(8.dp))

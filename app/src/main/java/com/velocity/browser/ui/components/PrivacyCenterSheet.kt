@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
@@ -40,6 +41,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -69,11 +71,14 @@ import androidx.compose.ui.unit.sp
 import com.velocity.browser.adblock.AdBlocker
 import com.velocity.browser.browser.BrowserSettings
 import com.velocity.browser.privacy.CustomProxyConfig
+import com.velocity.browser.privacy.GhostTier
 import com.velocity.browser.privacy.PrivacyMode
+import com.velocity.browser.privacy.PrivacyScoreReport
 import com.velocity.browser.privacy.PrivacyServerProfile
 import com.velocity.browser.privacy.PrivacyTelemetry
 import com.velocity.browser.privacy.ProxyType
 import com.velocity.browser.privacy.VpnConnectionState
+import com.velocity.browser.ui.theme.AmberWarning
 import com.velocity.browser.ui.theme.AuroraViolet
 import com.velocity.browser.ui.theme.BorderSubtle
 import com.velocity.browser.ui.theme.CrimsonError
@@ -94,6 +99,7 @@ import com.velocity.browser.ui.theme.TextTertiary
 fun PrivacyCenterSheet(
     settings: BrowserSettings,
     telemetry: PrivacyTelemetry,
+    privacyScore: PrivacyScoreReport,
     currentPageUrl: String,
     tabBlockedCount: Int,
     totalBlockedCount: Long,
@@ -110,6 +116,14 @@ fun PrivacyCenterSheet(
     onToggleGlobalAdBlock: (Boolean) -> Unit,
     onToggleCosmeticFilter: (Boolean) -> Unit,
     onTogglePopupBlocker: (Boolean) -> Unit,
+    onToggleGhostPrivacy: (Boolean) -> Unit,
+    onToggleAntiFingerprint: (Boolean) -> Unit,
+    onToggleWebrtcBlock: (Boolean) -> Unit,
+    onToggleStripParams: (Boolean) -> Unit,
+    onToggleScreenStealth: (Boolean) -> Unit,
+    onToggleAutoWipe: (Boolean) -> Unit,
+    onToggleNetworkSuggestions: (Boolean) -> Unit,
+    onBurnAll: () -> Unit,
     onToggleSiteShield: () -> Unit,
     onUpdateFilterList: (String) -> Unit
 ) {
@@ -126,6 +140,13 @@ fun PrivacyCenterSheet(
         animationSpec = tween(250),
         label = "privacyAccent"
     )
+    val scoreColor = when (privacyScore.tier) {
+        GhostTier.GHOST -> EmeraldSuccess
+        GhostTier.STEALTH -> ElectricCyan
+        GhostTier.HARDENED -> AuroraViolet
+        GhostTier.STANDARD -> AmberWarning
+        GhostTier.EXPOSED -> CrimsonError
+    }
 
     val pulseTransition = rememberInfiniteTransition(label = "orbPulse")
     val pulseScale by pulseTransition.animateFloat(
@@ -139,6 +160,7 @@ fun PrivacyCenterSheet(
     )
 
     var showProxySection by remember { mutableStateOf(settings.privacyMode == PrivacyMode.CUSTOM_PROXY) }
+    var showScoreChecks by remember { mutableStateOf(false) }
     var proxyType by remember(settings.customProxy.type) { mutableStateOf(settings.customProxy.type) }
     var proxyHost by remember(settings.customProxy.host) { mutableStateOf(settings.customProxy.host) }
     var proxyPort by remember(settings.customProxy.port) { mutableStateOf(settings.customProxy.port.toString()) }
@@ -168,7 +190,7 @@ fun PrivacyCenterSheet(
                 Icon(Icons.Rounded.Security, null, tint = accent, modifier = Modifier.size(22.dp))
                 Spacer(modifier = Modifier.width(8.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Privacy & Shield Center", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                    Text("Ghost Privacy Hub", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
                     Text(
                         text = when {
                             isConnected && telemetry.mode == PrivacyMode.CUSTOM_PROXY ->
@@ -176,11 +198,90 @@ fun PrivacyCenterSheet(
                             isConnected ->
                                 "Active: ${telemetry.activeProfile.displayName} • Full Download Speed"
                             isConnecting -> "Establishing encrypted DNS tunnel…"
-                            else -> "Encrypted DNS-over-HTTPS + Ad/Tracker Shield"
+                            else -> "Zero-Google • Anti-Fingerprint • Encrypted DNS"
                         },
                         fontSize = 11.sp,
                         color = if (isConnected) EmeraldSuccess else TextSecondary
                     )
+                }
+            }
+
+            // Live Ghost Privacy Score Card
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(SurfaceElevated)
+                    .border(1.dp, scoreColor.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                    .clickable { showScoreChecks = !showScoreChecks }
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(
+                            text = "GHOST PRIVACY SCORE",
+                            color = TextSecondary,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.sp
+                        )
+                        Text(
+                            text = privacyScore.tier.label,
+                            color = scoreColor,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 1.2.sp
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "${privacyScore.score}/100",
+                            color = scoreColor,
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            style = TextStyle(fontFeatureSettings = "tnum")
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Icon(
+                            if (showScoreChecks) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = null,
+                            tint = TextSecondary
+                        )
+                    }
+                }
+                LinearProgressIndicator(
+                    progress = { privacyScore.score / 100f },
+                    modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)),
+                    color = scoreColor,
+                    trackColor = BorderSubtle
+                )
+                AnimatedVisibility(visible = showScoreChecks) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.padding(top = 4.dp)) {
+                        privacyScore.checks.forEach { item ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = (if (item.active) "✓ " else "○ ") + item.label,
+                                    color = if (item.active) TextPrimary else TextTertiary,
+                                    fontSize = 11.sp
+                                )
+                                Text(
+                                    text = if (item.active) "+${item.points}" else "0/${item.points}",
+                                    color = if (item.active) EmeraldSuccess else TextTertiary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    style = TextStyle(fontFeatureSettings = "tnum")
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -198,13 +299,13 @@ fun PrivacyCenterSheet(
                         )
                     )
                     .border(1.dp, accent.copy(alpha = if (isConnected) 0.55f else 0.25f), RoundedCornerShape(20.dp))
-                    .padding(vertical = 18.dp),
+                    .padding(vertical = 16.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Box(
                         modifier = Modifier
-                            .size(92.dp)
+                            .size(86.dp)
                             .scale(pulseScale)
                             .clip(CircleShape)
                             .background(accent.copy(alpha = if (isConnected) 0.20f else 0.12f))
@@ -214,7 +315,7 @@ fun PrivacyCenterSheet(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(66.dp)
+                                .size(62.dp)
                                 .clip(CircleShape)
                                 .background(
                                     Brush.radialGradient(
@@ -227,21 +328,21 @@ fun PrivacyCenterSheet(
                                 imageVector = Icons.Rounded.PowerSettingsNew,
                                 contentDescription = "Toggle Privacy Shield",
                                 tint = OledBlack,
-                                modifier = Modifier.size(34.dp)
+                                modifier = Modifier.size(32.dp)
                             )
                         }
                     }
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
                     Text(
                         text = when {
                             isConnected -> "PROTECTED"
                             isConnecting -> "CONNECTING…"
-                            else -> "TAP TO PROTECT"
+                            else -> "TAP FOR DNS SHIELD VPN"
                         },
                         color = accent,
-                        fontSize = 13.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = 1.5.sp
+                        letterSpacing = 1.4.sp
                     )
                     telemetry.errorMessage?.takeIf { it.isNotBlank() }?.let { err ->
                         Spacer(modifier = Modifier.height(4.dp))
@@ -250,25 +351,16 @@ fun PrivacyCenterSheet(
                 }
             }
 
-            // Telemetry Trio
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Telemetry Quad
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                StatTile("Blocked", totalBlockedCount.toString(), ElectricCyan, Modifier.weight(1f))
+                StatTile("Params Cut", telemetry.trackersStrippedCount.toString(), AuroraViolet, Modifier.weight(1f))
+                StatTile("DNS", telemetry.dnsQueriesHandled.toString(), if (isConnected) EmeraldSuccess else TextPrimary, Modifier.weight(1f))
                 StatTile(
-                    label = "Blocked",
-                    value = totalBlockedCount.toString(),
-                    accent = ElectricCyan,
-                    modifier = Modifier.weight(1f)
-                )
-                StatTile(
-                    label = "DNS Shielded",
-                    value = telemetry.dnsQueriesHandled.toString(),
-                    accent = if (isConnected) EmeraldSuccess else TextPrimary,
-                    modifier = Modifier.weight(1f)
-                )
-                StatTile(
-                    label = "Latency",
-                    value = if (telemetry.latencyMs > 0) "${telemetry.latencyMs}ms" else "--",
-                    accent = AuroraViolet,
-                    modifier = Modifier.weight(1f),
+                    "Ping",
+                    if (telemetry.latencyMs > 0) "${telemetry.latencyMs}ms" else "--",
+                    EmeraldSuccess,
+                    Modifier.weight(1f),
                     onClick = onTestLatency
                 )
             }
@@ -373,6 +465,29 @@ fun PrivacyCenterSheet(
 
                 AnimatedVisibility(visible = showProxySection) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "Orbot / Tor Preset (127.0.0.1:9050)",
+                                color = AuroraViolet,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(AuroraViolet.copy(alpha = 0.14f))
+                                    .border(1.dp, AuroraViolet.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        val tor = CustomProxyConfig.ORBOT_TOR_PRESET
+                                        proxyType = tor.type
+                                        proxyHost = tor.host
+                                        proxyPort = tor.port.toString()
+                                        bypassDownloads = tor.bypassForDownloads
+                                        onApplyCustomProxy(tor)
+                                    }
+                                    .padding(vertical = 8.dp)
+                            )
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             ProxyType.entries.forEach { pt ->
                                 val selected = proxyType == pt
@@ -479,6 +594,39 @@ fun PrivacyCenterSheet(
                             ) { Text("Connect Proxy", fontWeight = FontWeight.Bold) }
                         }
                     }
+                }
+            }
+
+            // Ghost Zero-Tracking Hardening Controls
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(SurfaceElevated)
+                    .border(1.dp, EmeraldSuccess.copy(alpha = 0.28f), RoundedCornerShape(16.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text("GHOST ZERO-TRACKING SHIELD", color = EmeraldSuccess, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp)
+                SheetToggle("Zero-Google Ghost Mode (SafeBrowsing Off)", settings.ghostPrivacyEnabled, onToggleGhostPrivacy)
+                SheetToggle("Anti-Fingerprint (Canvas/WebGL/Audio)", settings.antiFingerprintEnabled, onToggleAntiFingerprint)
+                SheetToggle("Block WebRTC IP Leaks", settings.webrtcBlockEnabled, onToggleWebrtcBlock)
+                SheetToggle("Strip Tracking Params (utm, gclid, fbclid)", settings.stripTrackingParamsEnabled, onToggleStripParams)
+                SheetToggle("Screen Stealth (FLAG_SECURE)", settings.screenStealthEnabled, onToggleScreenStealth)
+                SheetToggle("Auto-Wipe Session on Exit", settings.autoWipeOnExit, onToggleAutoWipe)
+                SheetToggle("Network Search Suggestions", settings.networkSuggestionsEnabled, onToggleNetworkSuggestions)
+                Spacer(modifier = Modifier.height(4.dp))
+                Button(
+                    onClick = { onBurnAll(); onDismiss() },
+                    colors = ButtonDefaults.buttonColors(containerColor = CrimsonError.copy(alpha = 0.18f), contentColor = CrimsonError),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, CrimsonError.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                ) {
+                    Icon(Icons.Rounded.LocalFireDepartment, null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Burn / Nuke Session Now", fontWeight = FontWeight.Bold)
                 }
             }
 
@@ -596,7 +744,13 @@ private fun SheetToggle(label: String, checked: Boolean, onChange: (Boolean) -> 
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Text(label, color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+        Text(
+            text = label,
+            color = TextPrimary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.weight(1f).padding(end = 10.dp)
+        )
         Switch(
             checked = checked,
             onCheckedChange = onChange,

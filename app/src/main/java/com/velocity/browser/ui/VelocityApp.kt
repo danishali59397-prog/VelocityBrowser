@@ -117,6 +117,7 @@ fun VelocityApp(
     val pendingScreen by browserController.pendingProtectedScreen.collectAsState()
     val pendingIncognito by browserController.pendingProtectedIncognito.collectAsState()
     val privacyTelemetry by browserController.privacyTelemetry.collectAsState()
+    val privacyScore by browserController.privacyScore.collectAsState()
     val totalAdsBlocked by browserController.totalAdsBlocked.collectAsState()
     val isTestingLatency by browserController.isTestingLatency.collectAsState()
     val isUpdatingFilters by browserController.isUpdatingFilters.collectAsState()
@@ -210,6 +211,7 @@ fun VelocityApp(
                                     isIncognito = activeTab.isIncognito,
                                     searchEngine = settings.searchEngine,
                                     privacyTelemetry = privacyTelemetry,
+                                    privacyScore = privacyScore,
                                     totalAdsBlocked = totalAdsBlocked,
                                     recentDownloads = downloads,
                                     totalSpeedBytesPerSec = totalSpeed,
@@ -218,8 +220,9 @@ fun VelocityApp(
                                     onOpenDownloads = { browserController.navigateTo(AppScreen.DOWNLOADS) },
                                     onOpenDownloadFile = { downloadViewModel.openFile(it) },
                                     onSwitchSearchEngine = {
-                                        val next = if (settings.searchEngine == SearchEngine.GOOGLE) SearchEngine.DUCKDUCKGO else SearchEngine.GOOGLE
-                                        browserController.setSearchEngine(next)
+                                        val entries = SearchEngine.entries
+                                        val nextIdx = (entries.indexOf(settings.searchEngine) + 1) % entries.size
+                                        browserController.setSearchEngine(entries[nextIdx])
                                     },
                                     onOpenPrivacyCenter = { showPrivacySheet = true }
                                 )
@@ -276,6 +279,7 @@ fun VelocityApp(
                             totalSpeedBytesPerSec = totalSpeed,
                             isAdBlockSiteAllowed = browserController.isCurrentSiteAdBlockAllowed(),
                             isPrivacyProtected = isPrivacyProtected,
+                            privacyScore = privacyScore,
                             onBack = { browserController.goBack() },
                             onForward = { browserController.goForward() },
                             onReloadOrStop = { browserController.reloadOrStop() },
@@ -284,6 +288,7 @@ fun VelocityApp(
                             onOpenDownloads = { browserController.navigateTo(AppScreen.DOWNLOADS) },
                             onOpenMenu = { showMenuSheet = true },
                             onOpenPrivacyCenter = { showPrivacySheet = true },
+                            onBurnAll = { browserController.burnAllData() },
                             onSwipePreviousTab = { browserController.switchTabRelative(-1) },
                             onSwipeNextTab = { browserController.switchTabRelative(+1) }
                         )
@@ -350,6 +355,13 @@ fun VelocityApp(
                     onCosmeticFilteringChanged = { browserController.setCosmeticFilteringEnabled(it) },
                     onPopupBlockerChanged = { browserController.setPopupBlockerEnabled(it) },
                     onHttpsOnlyChanged = { browserController.setHttpsOnlyMode(it) },
+                    onGhostPrivacyChanged = { browserController.setGhostPrivacyEnabled(it) },
+                    onAntiFingerprintChanged = { browserController.setAntiFingerprintEnabled(it) },
+                    onWebrtcBlockChanged = { browserController.setWebrtcBlockEnabled(it) },
+                    onStripParamsChanged = { browserController.setStripTrackingParamsEnabled(it) },
+                    onScreenStealthChanged = { browserController.setScreenStealthEnabled(it) },
+                    onAutoWipeChanged = { browserController.setAutoWipeOnExit(it) },
+                    onNetworkSuggestionsChanged = { browserController.setNetworkSuggestionsEnabled(it) },
                     onOpenPrivacyCenter = { showPrivacySheet = true },
                     onForceDarkChanged = { browserController.setForceDarkWebPages(it) },
                     onDesktopDefaultChanged = { browserController.setDesktopModeDefault(it) },
@@ -399,6 +411,7 @@ fun VelocityApp(
         PrivacyCenterSheet(
             settings = settings,
             telemetry = privacyTelemetry,
+            privacyScore = privacyScore,
             currentPageUrl = activeTab.url,
             tabBlockedCount = activeTab.blockedCount,
             totalBlockedCount = totalAdsBlocked,
@@ -415,6 +428,14 @@ fun VelocityApp(
             onToggleGlobalAdBlock = { browserController.setAdBlockEnabled(it) },
             onToggleCosmeticFilter = { browserController.setCosmeticFilteringEnabled(it) },
             onTogglePopupBlocker = { browserController.setPopupBlockerEnabled(it) },
+            onToggleGhostPrivacy = { browserController.setGhostPrivacyEnabled(it) },
+            onToggleAntiFingerprint = { browserController.setAntiFingerprintEnabled(it) },
+            onToggleWebrtcBlock = { browserController.setWebrtcBlockEnabled(it) },
+            onToggleStripParams = { browserController.setStripTrackingParamsEnabled(it) },
+            onToggleScreenStealth = { browserController.setScreenStealthEnabled(it) },
+            onToggleAutoWipe = { browserController.setAutoWipeOnExit(it) },
+            onToggleNetworkSuggestions = { browserController.setNetworkSuggestionsEnabled(it) },
+            onBurnAll = { browserController.burnAllData() },
             onToggleSiteShield = { browserController.toggleSiteAdBlock() },
             onUpdateFilterList = { browserController.updateFilterList(it) }
         )
@@ -428,6 +449,7 @@ fun VelocityApp(
             liteModeEnabled = settings.liteModeEnabled,
             backgroundAudioEnabled = settings.backgroundAudioEnabled,
             isPrivacyProtected = isPrivacyProtected,
+            screenStealthEnabled = settings.screenStealthEnabled,
             isSiteShieldPaused = browserController.isCurrentSiteAdBlockAllowed(),
             onDismiss = { showMenuSheet = false },
             onNewTab = { browserController.openNewTab(incognito = false) },
@@ -442,6 +464,8 @@ fun VelocityApp(
             onToggleLiteMode = { browserController.setLiteModeEnabled(!settings.liteModeEnabled) },
             onToggleBgAudio = { browserController.setBackgroundAudioEnabled(!settings.backgroundAudioEnabled) },
             onOpenPrivacyCenter = { showPrivacySheet = true },
+            onToggleScreenStealth = { browserController.setScreenStealthEnabled(!settings.screenStealthEnabled) },
+            onBurnAll = { browserController.burnAllData() },
             onToggleSiteShield = { browserController.toggleSiteAdBlock() },
             onOpenSettings = { browserController.navigateTo(AppScreen.SETTINGS) }
         )

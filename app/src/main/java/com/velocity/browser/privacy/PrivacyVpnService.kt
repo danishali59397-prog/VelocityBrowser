@@ -56,7 +56,7 @@ class PrivacyVpnService : VpnService() {
     private var tunInterface: ParcelFileDescriptor? = null
 
     @Volatile
-    private var activeProfile: PrivacyServerProfile = PrivacyServerProfile.CLOUDFLARE
+    private var activeProfile: PrivacyServerProfile = PrivacyServerProfile.QUAD9
 
     @Volatile
     private var dohForwardClient: OkHttpClient? = null

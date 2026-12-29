@@ -8,6 +8,7 @@ import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.util.Rational
+import android.view.WindowManager
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -15,11 +16,13 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.lifecycleScope
 import com.velocity.browser.browser.AppScreen
 import com.velocity.browser.browser.BrowserController
 import com.velocity.browser.downloader.DownloadViewModel
 import com.velocity.browser.ui.VelocityApp
 import com.velocity.browser.ui.theme.VelocityTheme
+import kotlinx.coroutines.launch
 
 class MainActivity : FragmentActivity() {
 
@@ -42,6 +45,11 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Enable Screen Stealth (FLAG_SECURE) immediately before first frame; cleared dynamically only if opted out
+        window.setFlags(
+            WindowManager.LayoutParams.FLAG_SECURE,
+            WindowManager.LayoutParams.FLAG_SECURE
+        )
         runCatching {
             enableEdgeToEdge(
                 statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
@@ -58,6 +66,12 @@ class MainActivity : FragmentActivity() {
             downloadCoordinator = app.downloadCoordinator
         )
         downloadViewModel = DownloadViewModel(app.downloadCoordinator)
+
+        lifecycleScope.launch {
+            browserController.settings.collect { s ->
+                applyScreenStealth(s.screenStealthEnabled)
+            }
+        }
 
         handleIncomingIntent(intent)
 
@@ -84,6 +98,17 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    private fun applyScreenStealth(enabled: Boolean) {
+        if (enabled) {
+            window.setFlags(
+                WindowManager.LayoutParams.FLAG_SECURE,
+                WindowManager.LayoutParams.FLAG_SECURE
+            )
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
+
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         if (::browserController.isInitialized && browserController.fullscreenVideo.value != null) {
@@ -99,6 +124,13 @@ class MainActivity : FragmentActivity() {
         ) {
             browserController.relockOnBackground()
         }
+    }
+
+    override fun onDestroy() {
+        if (isFinishing && ::browserController.isInitialized && browserController.settings.value.autoWipeOnExit) {
+            browserController.burnAllData(silent = true)
+        }
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {

@@ -9,15 +9,18 @@ enum class PrivacyServerProfile(
     val subtitle: String,
     val dohUrl: String,
     val bootstrapIps: List<String>,
-    val blocksAdsServerSide: Boolean = false
+    val blocksAdsServerSide: Boolean = false,
+    val isGoogleOwned: Boolean = false
 ) {
-    CLOUDFLARE(
-        id = "cloudflare",
-        displayName = "Cloudflare Privacy",
-        shortName = "1.1.1.1",
-        subtitle = "Fastest Encrypted DNS (DoH)",
-        dohUrl = "https://cloudflare-dns.com/dns-query",
-        bootstrapIps = listOf("1.1.1.1", "1.0.0.1")
+    // Default strict zero-log Swiss non-profit resolver (officially backed by Mullvad after Mullvad's
+    // public DoH shut down on Nov 2, 2026).
+    QUAD9(
+        id = "quad9",
+        displayName = "Quad9 Zero-Log",
+        shortName = "Quad9",
+        subtitle = "Default • Swiss No-Log + DNSSEC & Malware Block",
+        dohUrl = "https://dns.quad9.net/dns-query",
+        bootstrapIps = listOf("9.9.9.9", "149.112.112.112")
     ),
     ADGUARD(
         id = "adguard",
@@ -28,26 +31,27 @@ enum class PrivacyServerProfile(
         bootstrapIps = listOf("94.140.14.14", "94.140.15.15"),
         blocksAdsServerSide = true
     ),
-    QUAD9(
-        id = "quad9",
-        displayName = "Quad9 Security",
-        shortName = "Quad9",
-        subtitle = "Malware & Phishing Defense + DNSSEC",
-        dohUrl = "https://dns.quad9.net/dns-query",
-        bootstrapIps = listOf("9.9.9.9", "149.112.112.112")
+    CLOUDFLARE(
+        id = "cloudflare",
+        displayName = "Cloudflare Privacy",
+        shortName = "1.1.1.1",
+        subtitle = "Ultra-Fast Encrypted DNS (DoH)",
+        dohUrl = "https://cloudflare-dns.com/dns-query",
+        bootstrapIps = listOf("1.1.1.1", "1.0.0.1")
     ),
     GOOGLE(
         id = "google",
-        displayName = "Google Anycast",
+        displayName = "Google Anycast (Opt-In)",
         shortName = "8.8.8.8",
-        subtitle = "High-Availability Global DoH",
+        subtitle = "Optional Google DoH — not recommended in Ghost Mode",
         dohUrl = "https://dns.google/dns-query",
-        bootstrapIps = listOf("8.8.8.8", "8.8.4.4")
+        bootstrapIps = listOf("8.8.8.8", "8.8.4.4"),
+        isGoogleOwned = true
     );
 
     companion object {
         fun fromId(id: String?): PrivacyServerProfile =
-            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: CLOUDFLARE
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: QUAD9
     }
 }
 
@@ -90,15 +94,25 @@ data class CustomProxyConfig(
 ) {
     val isValid: Boolean
         get() = host.isNotBlank() && port in 1..65535
+
+    companion object {
+        val ORBOT_TOR_PRESET = CustomProxyConfig(
+            type = ProxyType.SOCKS5,
+            host = "127.0.0.1",
+            port = 9050,
+            bypassForDownloads = true
+        )
+    }
 }
 
 @Immutable
 data class PrivacyTelemetry(
     val state: VpnConnectionState = VpnConnectionState.DISCONNECTED,
     val mode: PrivacyMode = PrivacyMode.OFF,
-    val activeProfile: PrivacyServerProfile = PrivacyServerProfile.CLOUDFLARE,
+    val activeProfile: PrivacyServerProfile = PrivacyServerProfile.QUAD9,
     val dnsQueriesHandled: Long = 0L,
     val dnsAdsBlocked: Long = 0L,
+    val trackersStrippedCount: Long = 0L,
     val latencyMs: Long = -1L,
     val errorMessage: String? = null
 )
