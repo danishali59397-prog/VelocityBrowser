@@ -1,0 +1,18 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer speed chevron V -->
+    <path
+        android:fillColor="#00E5FF"
+        android:pathData="M29,34 L42,34 L54,67 L66,34 L79,34 L60,77 L48,77 Z" />
+    <!-- Inner velocity bolt accent -->
+    <path
+        android:fillColor="#80F2FF"
+        android:pathData="M48,30 L60,30 L56,43 L62,43 L52,58 L54,46 L48,46 Z" />
+    <!-- Speed lines -->
+    <path
+        android:fillColor="#00B8D4"
+        android:pathData="M34,79 L74,79 L71,83 L37,83 Z" />
+</vector>
