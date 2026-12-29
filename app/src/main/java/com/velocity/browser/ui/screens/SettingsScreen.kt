@@ -64,8 +64,10 @@ fun SettingsScreen(
     onSearchEngineChanged: (SearchEngine) -> Unit,
     onDohProviderChanged: (DohProvider) -> Unit,
     onAdBlockChanged: (Boolean) -> Unit,
+    onCosmeticFilteringChanged: (Boolean) -> Unit,
     onPopupBlockerChanged: (Boolean) -> Unit,
     onHttpsOnlyChanged: (Boolean) -> Unit,
+    onOpenPrivacyCenter: () -> Unit,
     onForceDarkChanged: (Boolean) -> Unit,
     onDesktopDefaultChanged: (Boolean) -> Unit,
     onLiteModeChanged: (Boolean) -> Unit,
@@ -108,7 +110,13 @@ fun SettingsScreen(
                 SectionCard(title = "Download Engine & DNS") {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("Default Parallel Threads", color = TextPrimary, fontSize = 14.sp)
-                        Text("${settings.defaultThreadCount} streams", color = ElectricCyan, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            "${settings.defaultThreadCount} streams",
+                            color = ElectricCyan,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum")
+                        )
                     }
                     Slider(
                         value = settings.defaultThreadCount.toFloat(),
@@ -120,7 +128,13 @@ fun SettingsScreen(
 
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("Concurrent Downloads Limit", color = TextPrimary, fontSize = 14.sp)
-                        Text("${settings.maxConcurrentDownloads}", color = ElectricCyan, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            "${settings.maxConcurrentDownloads}",
+                            color = ElectricCyan,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum")
+                        )
                     }
                     Slider(
                         value = settings.maxConcurrentDownloads.toFloat(),
@@ -131,29 +145,41 @@ fun SettingsScreen(
                     )
 
                     Spacer(modifier = Modifier.height(6.dp))
-                    Text("DNS-over-HTTPS (DoH)", color = TextPrimary, fontSize = 14.sp)
+                    Text("DNS-over-HTTPS (DoH) for Downloads", color = TextPrimary, fontSize = 14.sp)
                     Spacer(modifier = Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        DohProvider.entries.forEach { provider ->
-                            val selected = settings.dohProvider == provider
-                            Text(
-                                text = when (provider) {
-                                    DohProvider.OFF -> "System"
-                                    DohProvider.CLOUDFLARE -> "1.1.1.1"
-                                    DohProvider.GOOGLE -> "8.8.8.8"
-                                },
-                                color = if (selected) ElectricCyan else TextSecondary,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (selected) CyanGlow else SurfaceElevated)
-                                    .border(1.dp, if (selected) ElectricCyan else BorderSubtle, RoundedCornerShape(10.dp))
-                                    .clickable { onDohProviderChanged(provider) }
-                                    .padding(vertical = 9.dp)
-                            )
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        DohProvider.entries.chunked(3).forEach { rowProviders ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                rowProviders.forEach { provider ->
+                                    val selected = settings.dohProvider == provider
+                                    Text(
+                                        text = when (provider) {
+                                            DohProvider.OFF -> "System"
+                                            DohProvider.CLOUDFLARE -> "1.1.1.1"
+                                            DohProvider.ADGUARD -> "AdGuard"
+                                            DohProvider.QUAD9 -> "Quad9"
+                                            DohProvider.GOOGLE -> "8.8.8.8"
+                                        },
+                                        color = if (selected) ElectricCyan else TextSecondary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (selected) CyanGlow else SurfaceElevated)
+                                            .border(1.dp, if (selected) ElectricCyan else BorderSubtle, RoundedCornerShape(10.dp))
+                                            .clickable { onDohProviderChanged(provider) }
+                                            .padding(vertical = 9.dp)
+                                    )
+                                }
+                                repeat(3 - rowProviders.size) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
                         }
                     }
 
@@ -169,11 +195,36 @@ fun SettingsScreen(
 
             item {
                 SectionCard(title = "Privacy, Shield & Lock") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(SurfaceElevated)
+                            .border(1.dp, ElectricCyan.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                            .clickable { onOpenPrivacyCenter() }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Privacy DNS Shield & Proxy", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            Text("1-tap DoH VPN, custom SOCKS5/HTTP proxy & EasyList rules", color = TextSecondary, fontSize = 11.sp)
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Open", color = ElectricCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
                     SettingToggleRow(
                         title = "Ad & Tracker Blocker",
-                        subtitle = "Fast HashSet domain & URL pattern filter",
+                        subtitle = "Fast HashSet domain, DNS & URL pattern filter",
                         checked = settings.adBlockEnabled,
                         onCheckedChange = onAdBlockChanged
+                    )
+                    SettingToggleRow(
+                        title = "Cosmetic Element Hiding (CSS)",
+                        subtitle = "Collapses empty ad slots and sponsored widgets",
+                        checked = settings.cosmeticFilteringEnabled,
+                        onCheckedChange = onCosmeticFilteringChanged
                     )
                     SettingToggleRow(
                         title = "Anti-Popunder & Redirect Shield",
@@ -300,7 +351,7 @@ fun SettingsScreen(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text("Velocity Browser v${BuildConfig.VERSION_NAME}", color = TextSecondary, fontSize = 12.sp)
-                    Text("Zero-Reinstall Signing • Segmented + HLS Engine • Downloads/VelocityBrowser/", color = TextSecondary, fontSize = 10.sp, textAlign = TextAlign.Center)
+                    Text("Zero-Reinstall Signing • DNS Shield VPN • Segmented + HLS Engine", color = TextSecondary, fontSize = 10.sp, textAlign = TextAlign.Center)
                 }
             }
         }

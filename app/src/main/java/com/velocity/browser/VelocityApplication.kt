@@ -49,6 +49,9 @@ class VelocityApplication : Application() {
             preferences = preferences,
             exporter = DownloadStorageExporter(this)
         )
+        Thread {
+            com.velocity.browser.privacy.PrivacyProxyManager.loadCachedFilterList(this, adBlocker)
+        }.start()
     }
 
     private fun installCrashHandler() {

@@ -22,11 +22,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.velocity.browser.downloader.DownloadUtils
 import com.velocity.browser.downloader.SpeedSample
+import com.velocity.browser.ui.theme.AuroraViolet
 import com.velocity.browser.ui.theme.BorderSubtle
 import com.velocity.browser.ui.theme.ElectricCyan
 import com.velocity.browser.ui.theme.SurfaceDark
@@ -68,7 +70,8 @@ fun SpeedGraphCanvas(
                     text = DownloadUtils.formatSpeed(currentSpeedBytesPerSec),
                     color = ElectricCyan,
                     fontSize = 22.sp,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    style = TextStyle(fontFeatureSettings = "tnum")
                 )
             }
             Column(horizontalAlignment = Alignment.End) {
@@ -76,7 +79,8 @@ fun SpeedGraphCanvas(
                     text = "PEAK ${DownloadUtils.formatSpeed(peakSpeed)}",
                     color = TextPrimary,
                     fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.SemiBold,
+                    style = TextStyle(fontFeatureSettings = "tnum")
                 )
                 Text(
                     text = "$activeCount active stream${if (activeCount == 1) "" else "s"}",
@@ -111,7 +115,7 @@ fun SpeedGraphCanvas(
 
             if (samples.size < 2) {
                 drawLine(
-                    color = ElectricCyan.copy(alpha = 0.45f),
+                    brush = Brush.horizontalGradient(listOf(ElectricCyan.copy(alpha = 0.45f), AuroraViolet.copy(alpha = 0.45f))),
                     start = Offset(0f, h - 2f),
                     end = Offset(w, h - 2f),
                     strokeWidth = 2.5f
@@ -149,14 +153,15 @@ fun SpeedGraphCanvas(
                 path = fillPath,
                 brush = Brush.verticalGradient(
                     colors = listOf(
-                        ElectricCyan.copy(alpha = 0.35f),
-                        ElectricCyan.copy(alpha = 0.02f)
+                        ElectricCyan.copy(alpha = 0.32f),
+                        AuroraViolet.copy(alpha = 0.14f),
+                        Color.Transparent
                     )
                 )
             )
             drawPath(
                 path = linePath,
-                color = ElectricCyan,
+                brush = Brush.horizontalGradient(listOf(ElectricCyan, AuroraViolet)),
                 style = Stroke(width = 3.5f, cap = StrokeCap.Round)
             )
         }

@@ -1,6 +1,7 @@
 package com.velocity.browser.browser
 
 import android.content.Context
+import android.content.Intent
 import android.view.View
 import android.webkit.WebChromeClient
 import androidx.lifecycle.ViewModel
@@ -18,6 +19,13 @@ import com.velocity.browser.media.BackgroundAudioService
 import com.velocity.browser.media.HlsDownloader
 import com.velocity.browser.media.HlsPlaylistResult
 import com.velocity.browser.media.HlsVariant
+import com.velocity.browser.privacy.CustomProxyConfig
+import com.velocity.browser.privacy.PrivacyMode
+import com.velocity.browser.privacy.PrivacyProxyManager
+import com.velocity.browser.privacy.PrivacyServerProfile
+import com.velocity.browser.privacy.PrivacyTelemetry
+import com.velocity.browser.privacy.PrivacyVpnService
+import com.velocity.browser.privacy.VpnConnectionState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -104,6 +112,18 @@ class BrowserController(
     private val _pendingProtectedIncognito = MutableStateFlow(false)
     val pendingProtectedIncognito: StateFlow<Boolean> = _pendingProtectedIncognito.asStateFlow()
 
+    private val _privacyTelemetry = MutableStateFlow(PrivacyTelemetry())
+    val privacyTelemetry: StateFlow<PrivacyTelemetry> = _privacyTelemetry.asStateFlow()
+
+    private val _totalAdsBlocked = MutableStateFlow(0L)
+    val totalAdsBlocked: StateFlow<Long> = _totalAdsBlocked.asStateFlow()
+
+    private val _isTestingLatency = MutableStateFlow(false)
+    val isTestingLatency: StateFlow<Boolean> = _isTestingLatency.asStateFlow()
+
+    private val _isUpdatingFilters = MutableStateFlow(false)
+    val isUpdatingFilters: StateFlow<Boolean> = _isUpdatingFilters.asStateFlow()
+
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
@@ -112,15 +132,55 @@ class BrowserController(
     init {
         restoreSessionTabs()
         viewModelScope.launch {
+            PrivacyVpnService.telemetry.collect { vpn ->
+                val s = settings.value
+                if (s.privacyMode == PrivacyMode.CUSTOM_PROXY && s.customProxy.isValid) {
+                    _privacyTelemetry.update {
+                        it.copy(
+                            state = VpnConnectionState.CONNECTED,
+                            mode = PrivacyMode.CUSTOM_PROXY,
+                            activeProfile = s.privacyProfile,
+                            dnsQueriesHandled = vpn.dnsQueriesHandled,
+                            dnsAdsBlocked = vpn.dnsAdsBlocked
+                        )
+                    }
+                } else {
+                    _privacyTelemetry.value = vpn.copy(activeProfile = s.privacyProfile)
+                }
+                refreshBlockedTotals()
+            }
+        }
+        viewModelScope.launch {
             settings.collect { s ->
                 adBlocker.globalEnabled = s.adBlockEnabled
                 adBlocker.popupBlockerEnabled = s.popupBlockerEnabled
+                adBlocker.cosmeticFilteringEnabled = s.cosmeticFilteringEnabled
+                if (s.allowlistedSites.isNotEmpty() || adBlocker.getAllowlistedSites().isNotEmpty()) {
+                    adBlocker.setAllowlistedSites(s.allowlistedSites)
+                }
                 webViewManager.httpsOnlyMode = s.httpsOnlyMode
                 webViewManager.defaultThreadCount = s.defaultThreadCount
                 webViewManager.updateForceDarkAll(s.forceDarkWebPages)
                 webViewManager.updateLiteModeAll(s.liteModeEnabled)
                 webViewManager.updateBackgroundAudioAll(s.backgroundAudioEnabled)
-                runCatching { HttpClientProvider.setDohProvider(s.dohProvider) }
+                runCatching {
+                    PrivacyProxyManager.syncNetworkRouting(
+                        mode = s.privacyMode,
+                        profile = s.privacyProfile,
+                        customProxy = s.customProxy,
+                        fallbackDoh = s.dohProvider
+                    )
+                }
+                if (s.privacyMode == PrivacyMode.CUSTOM_PROXY && s.customProxy.isValid) {
+                    _privacyTelemetry.update {
+                        it.copy(
+                            state = VpnConnectionState.CONNECTED,
+                            mode = PrivacyMode.CUSTOM_PROXY,
+                            activeProfile = s.privacyProfile,
+                            errorMessage = null
+                        )
+                    }
+                }
 
                 if (s.backgroundAudioEnabled && !bgAudioServiceRunning) {
                     bgAudioServiceRunning = true
@@ -136,6 +196,13 @@ class BrowserController(
             delay(1500L)
             checkForUpdates(silentIfUpToDate = true)
         }
+    }
+
+    private fun refreshBlockedTotals() {
+        _totalAdsBlocked.value =
+            adBlocker.blockedRequestsCount.get() +
+                adBlocker.blockedPopupsCount.get() +
+                adBlocker.blockedDnsCount.get()
     }
 
     private fun restoreSessionTabs() {
@@ -378,6 +445,8 @@ class BrowserController(
         val host = AdBlocker.extractHost(tab.url) ?: return
         val currentlyAllowed = adBlocker.isSiteAllowlisted(host)
         adBlocker.setSiteAllowlisted(host, !currentlyAllowed)
+        val updatedSites = adBlocker.getAllowlistedSites()
+        viewModelScope.launch { preferences.setAllowlistedSites(updatedSites) }
         _messages.tryEmit(if (!currentlyAllowed) "Shield paused for $host" else "Shield enabled for $host")
         if (!tab.isHomePage) webViewManager.reload(tab.id)
     }
@@ -586,6 +655,132 @@ class BrowserController(
         return headers
     }
 
+    // Privacy VPN / Proxy & AdBlock Shield controls
+    fun togglePrivacyShield(onRequestVpnConsent: (Intent) -> Unit) {
+        val current = _privacyTelemetry.value
+        val s = settings.value
+        if (current.state == VpnConnectionState.CONNECTED || current.state == VpnConnectionState.CONNECTING) {
+            disconnectPrivacy()
+            return
+        }
+        if (s.privacyMode == PrivacyMode.CUSTOM_PROXY && s.customProxy.isValid) {
+            applyAndEnableCustomProxy(s.customProxy)
+            return
+        }
+        val consentIntent = PrivacyProxyManager.needsVpnConsent(appContext)
+        if (consentIntent != null) {
+            onRequestVpnConsent(consentIntent)
+        } else {
+            onVpnPermissionGranted()
+        }
+    }
+
+    fun onVpnPermissionGranted() {
+        val profile = settings.value.privacyProfile
+        viewModelScope.launch {
+            preferences.setPrivacyMode(PrivacyMode.DOH_VPN)
+        }
+        PrivacyProxyManager.syncNetworkRouting(PrivacyMode.DOH_VPN, profile, settings.value.customProxy)
+        PrivacyVpnService.start(appContext, profile)
+        _messages.tryEmit("Privacy DNS Shield connected (${profile.shortName})")
+    }
+
+    fun onVpnPermissionDenied() {
+        _messages.tryEmit("VPN permission declined — browsing remains Direct")
+    }
+
+    fun selectPrivacyProfile(profile: PrivacyServerProfile) {
+        viewModelScope.launch { preferences.setPrivacyProfile(profile) }
+        _privacyTelemetry.update { it.copy(activeProfile = profile) }
+        PrivacyVpnService.updateProfile(appContext, profile)
+        if (_privacyTelemetry.value.state == VpnConnectionState.CONNECTED &&
+            _privacyTelemetry.value.mode == PrivacyMode.DOH_VPN
+        ) {
+            PrivacyProxyManager.syncNetworkRouting(PrivacyMode.DOH_VPN, profile, settings.value.customProxy)
+            testPrivacyLatency()
+        }
+        _messages.tryEmit("Switched DNS profile to ${profile.displayName}")
+    }
+
+    fun applyAndEnableCustomProxy(config: CustomProxyConfig) {
+        if (!config.isValid) {
+            _messages.tryEmit("Enter a valid proxy host and port (1–65535)")
+            return
+        }
+        PrivacyVpnService.stop(appContext)
+        viewModelScope.launch {
+            preferences.setCustomProxy(config)
+            preferences.setPrivacyMode(PrivacyMode.CUSTOM_PROXY)
+        }
+        PrivacyProxyManager.syncNetworkRouting(PrivacyMode.CUSTOM_PROXY, settings.value.privacyProfile, config)
+        _privacyTelemetry.update {
+            it.copy(
+                state = VpnConnectionState.CONNECTED,
+                mode = PrivacyMode.CUSTOM_PROXY,
+                errorMessage = null
+            )
+        }
+        testPrivacyLatency()
+        _messages.tryEmit("${config.type.label} proxy enabled (${config.host}:${config.port})")
+    }
+
+    fun disconnectPrivacy() {
+        PrivacyVpnService.stop(appContext)
+        viewModelScope.launch { preferences.setPrivacyMode(PrivacyMode.OFF) }
+        PrivacyProxyManager.syncNetworkRouting(PrivacyMode.OFF, settings.value.privacyProfile, settings.value.customProxy)
+        _privacyTelemetry.update {
+            it.copy(
+                state = VpnConnectionState.DISCONNECTED,
+                mode = PrivacyMode.OFF,
+                latencyMs = -1L,
+                errorMessage = null
+            )
+        }
+        _messages.tryEmit("Privacy Shield disconnected (Direct)")
+    }
+
+    fun testPrivacyLatency() {
+        if (_isTestingLatency.value) return
+        _isTestingLatency.value = true
+        viewModelScope.launch {
+            val s = settings.value
+            val ms = if (_privacyTelemetry.value.mode == PrivacyMode.CUSTOM_PROXY && s.customProxy.isValid) {
+                PrivacyProxyManager.measureProxyLatencyMs(s.customProxy)
+            } else {
+                PrivacyProxyManager.measureDohLatencyMs(profile = s.privacyProfile)
+            }
+            _privacyTelemetry.update { it.copy(latencyMs = ms) }
+            _isTestingLatency.value = false
+            if (ms > 0) {
+                _messages.tryEmit("Latency: ${ms}ms")
+            } else {
+                _messages.tryEmit("Latency probe unreachable")
+            }
+        }
+    }
+
+    fun setCosmeticFilteringEnabled(enabled: Boolean) = viewModelScope.launch {
+        preferences.setCosmeticFilteringEnabled(enabled)
+    }
+
+    fun updateFilterList(url: String) {
+        if (_isUpdatingFilters.value) return
+        _isUpdatingFilters.value = true
+        viewModelScope.launch {
+            preferences.setFilterListUrl(url)
+            PrivacyProxyManager.fetchAndImportFilterList(appContext, url, adBlocker)
+                .onSuccess { summary ->
+                    _messages.tryEmit(
+                        "Rules updated: +${summary.domainsAdded} domains, +${summary.patternsAdded} patterns"
+                    )
+                }
+                .onFailure { err ->
+                    _messages.tryEmit(err.message ?: "Filter list update failed")
+                }
+            _isUpdatingFilters.value = false
+        }
+    }
+
     // Settings updates
     fun setDefaultThreadCount(threads: Int) = viewModelScope.launch { preferences.setDefaultThreadCount(threads) }
     fun setMaxConcurrentDownloads(limit: Int) = viewModelScope.launch { preferences.setMaxConcurrentDownloads(limit) }
@@ -657,6 +852,7 @@ class BrowserController(
 
     override fun onAdBlocked(tabId: String) {
         updateTab(tabId) { it.copy(blockedCount = it.blockedCount + 1) }
+        refreshBlockedTotals()
     }
 
     override fun onMediaDetected(tabId: String, media: DetectedMedia) {

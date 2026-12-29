@@ -30,6 +30,16 @@ class MainActivity : FragmentActivity() {
         ActivityResultContracts.RequestPermission()
     ) { /* Gracefully continue */ }
 
+    private val vpnConsentLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == RESULT_OK && ::browserController.isInitialized) {
+            browserController.onVpnPermissionGranted()
+        } else if (::browserController.isInitialized) {
+            browserController.onVpnPermissionDenied()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         runCatching {
@@ -61,7 +71,10 @@ class MainActivity : FragmentActivity() {
                 VelocityApp(
                     browserController = browserController,
                     downloadViewModel = downloadViewModel,
-                    onEnterPip = { enterVideoPipMode() }
+                    onEnterPip = { enterVideoPipMode() },
+                    onRequestVpnConsent = { vpnIntent ->
+                        runCatching { vpnConsentLauncher.launch(vpnIntent) }
+                    }
                 )
             }
         }

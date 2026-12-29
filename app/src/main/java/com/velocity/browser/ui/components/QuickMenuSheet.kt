@@ -24,6 +24,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FindInPage
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -36,6 +37,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -45,6 +47,8 @@ import com.velocity.browser.browser.BrowserTab
 import com.velocity.browser.ui.theme.BorderSubtle
 import com.velocity.browser.ui.theme.CyanGlow
 import com.velocity.browser.ui.theme.ElectricCyan
+import com.velocity.browser.ui.theme.EmeraldGlow
+import com.velocity.browser.ui.theme.EmeraldSuccess
 import com.velocity.browser.ui.theme.IncognitoPurple
 import com.velocity.browser.ui.theme.SurfaceDark
 import com.velocity.browser.ui.theme.SurfaceElevated
@@ -59,6 +63,7 @@ fun QuickMenuSheet(
     forceDarkEnabled: Boolean,
     liteModeEnabled: Boolean,
     backgroundAudioEnabled: Boolean,
+    isPrivacyProtected: Boolean,
     isSiteShieldPaused: Boolean,
     onDismiss: () -> Unit,
     onNewTab: () -> Unit,
@@ -72,6 +77,7 @@ fun QuickMenuSheet(
     onToggleForceDark: () -> Unit,
     onToggleLiteMode: () -> Unit,
     onToggleBgAudio: () -> Unit,
+    onOpenPrivacyCenter: () -> Unit,
     onToggleSiteShield: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
@@ -120,10 +126,17 @@ fun QuickMenuSheet(
                 MenuTile(Icons.Rounded.DarkMode, if (forceDarkEnabled) "Dark On" else "Dark", Modifier.weight(1f), highlighted = forceDarkEnabled) { onToggleForceDark(); onDismiss() }
                 MenuTile(Icons.Rounded.DataSaverOn, if (liteModeEnabled) "Lite On" else "Lite Mode", Modifier.weight(1f), highlighted = liteModeEnabled) { onToggleLiteMode(); onDismiss() }
                 MenuTile(Icons.Rounded.Headphones, if (backgroundAudioEnabled) "Audio On" else "Bg Audio", Modifier.weight(1f), highlighted = backgroundAudioEnabled) { onToggleBgAudio(); onDismiss() }
-                MenuTile(Icons.Rounded.Shield, if (isSiteShieldPaused) "Off" else "Shield ${tab.blockedCount}", Modifier.weight(1f), highlighted = !isSiteShieldPaused) { onToggleSiteShield(); onDismiss() }
+                MenuTile(
+                    icon = Icons.Rounded.Security,
+                    label = if (isPrivacyProtected) "VPN On" else "VPN / DNS",
+                    modifier = Modifier.weight(1f),
+                    highlighted = isPrivacyProtected,
+                    accentColor = EmeraldSuccess
+                ) { onOpenPrivacyCenter(); onDismiss() }
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                MenuTile(Icons.Rounded.Shield, if (isSiteShieldPaused) "Shield Off" else "Shield ${tab.blockedCount}", Modifier.weight(1f), highlighted = !isSiteShieldPaused) { onToggleSiteShield(); onDismiss() }
                 MenuTile(Icons.Rounded.Settings, "Settings", Modifier.weight(1f)) { onOpenSettings(); onDismiss() }
             }
         }
@@ -136,16 +149,18 @@ private fun MenuTile(
     label: String,
     modifier: Modifier = Modifier,
     highlighted: Boolean = false,
-    tint: androidx.compose.ui.graphics.Color = if (highlighted) ElectricCyan else TextPrimary,
+    accentColor: Color = ElectricCyan,
+    tint: Color = if (highlighted) accentColor else TextPrimary,
     onClick: () -> Unit
 ) {
+    val glow = if (accentColor == EmeraldSuccess) EmeraldGlow else CyanGlow
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(14.dp))
-            .background(if (highlighted) CyanGlow else SurfaceElevated)
+            .background(if (highlighted) glow else SurfaceElevated)
             .border(
                 width = 1.dp,
-                color = if (highlighted) ElectricCyan.copy(alpha = 0.5f) else BorderSubtle,
+                color = if (highlighted) accentColor.copy(alpha = 0.55f) else BorderSubtle,
                 shape = RoundedCornerShape(14.dp)
             )
             .clickable { onClick() }
@@ -156,7 +171,7 @@ private fun MenuTile(
         Spacer(modifier = Modifier.height(5.dp))
         Text(
             text = label,
-            color = if (highlighted) ElectricCyan else TextSecondary,
+            color = if (highlighted) accentColor else TextSecondary,
             fontSize = 11.sp,
             fontWeight = FontWeight.Medium,
             textAlign = TextAlign.Center,

@@ -5,15 +5,21 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.velocity.browser.adblock.AdBlocker
 import com.velocity.browser.downloader.DohProvider
 import com.velocity.browser.downloader.DownloadRequest
+import com.velocity.browser.privacy.CustomProxyConfig
+import com.velocity.browser.privacy.PrivacyMode
+import com.velocity.browser.privacy.PrivacyServerProfile
+import com.velocity.browser.privacy.ProxyType
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
-import androidx.datastore.preferences.core.emptyPreferences
 import java.io.IOException
 
 private val Context.velocityDataStore: DataStore<Preferences> by preferencesDataStore(
@@ -28,12 +34,23 @@ class BrowserPreferences(private val context: Context) {
         val WIFI_ONLY = booleanPreferencesKey("wifi_only_downloads")
         val ADBLOCK = booleanPreferencesKey("adblock_enabled")
         val POPUP_BLOCKER = booleanPreferencesKey("popup_blocker_enabled")
+        val COSMETIC_FILTER = booleanPreferencesKey("cosmetic_filtering_enabled")
+        val ALLOWLISTED_SITES = stringSetPreferencesKey("allowlisted_sites")
+        val FILTER_LIST_URL = stringPreferencesKey("filter_list_url")
         val HTTPS_ONLY = booleanPreferencesKey("https_only_mode")
         val FORCE_DARK = booleanPreferencesKey("force_dark_web_pages")
         val DESKTOP_DEFAULT = booleanPreferencesKey("desktop_mode_default")
         val LITE_MODE = booleanPreferencesKey("lite_mode_enabled")
         val BG_AUDIO = booleanPreferencesKey("background_audio_enabled")
         val DOH_PROVIDER = stringPreferencesKey("doh_provider")
+        val PRIVACY_MODE = stringPreferencesKey("privacy_mode")
+        val PRIVACY_PROFILE = stringPreferencesKey("privacy_profile")
+        val PROXY_TYPE = stringPreferencesKey("proxy_type")
+        val PROXY_HOST = stringPreferencesKey("proxy_host")
+        val PROXY_PORT = intPreferencesKey("proxy_port")
+        val PROXY_USER = stringPreferencesKey("proxy_user")
+        val PROXY_PASS = stringPreferencesKey("proxy_pass")
+        val PROXY_BYPASS_DL = booleanPreferencesKey("proxy_bypass_downloads")
         val SEARCH_ENGINE = stringPreferencesKey("search_engine")
         val UPDATE_API_URL = stringPreferencesKey("update_api_url")
         val APP_LOCK_ENABLED = booleanPreferencesKey("app_lock_enabled")
@@ -45,26 +62,40 @@ class BrowserPreferences(private val context: Context) {
             if (err is IOException) emit(emptyPreferences()) else emit(emptyPreferences())
         }
         .map { prefs ->
-        BrowserSettings(
-            defaultThreadCount = (prefs[Keys.DEFAULT_THREADS] ?: DownloadRequest.DEFAULT_THREAD_COUNT)
-                .coerceIn(DownloadRequest.MIN_THREAD_COUNT, DownloadRequest.MAX_THREAD_COUNT),
-            maxConcurrentDownloads = (prefs[Keys.MAX_CONCURRENT] ?: 3).coerceIn(1, 6),
-            wifiOnlyDownloads = prefs[Keys.WIFI_ONLY] ?: false,
-            adBlockEnabled = prefs[Keys.ADBLOCK] ?: true,
-            popupBlockerEnabled = prefs[Keys.POPUP_BLOCKER] ?: true,
-            httpsOnlyMode = prefs[Keys.HTTPS_ONLY] ?: true,
-            forceDarkWebPages = prefs[Keys.FORCE_DARK] ?: true,
-            desktopModeDefault = prefs[Keys.DESKTOP_DEFAULT] ?: false,
-            liteModeEnabled = prefs[Keys.LITE_MODE] ?: false,
-            backgroundAudioEnabled = prefs[Keys.BG_AUDIO] ?: false,
-            dohProvider = DohProvider.fromId(prefs[Keys.DOH_PROVIDER]),
-            searchEngine = SearchEngine.fromId(prefs[Keys.SEARCH_ENGINE]),
-            updateApiUrl = prefs[Keys.UPDATE_API_URL]?.takeIf { it.isNotBlank() }
-                ?: AppUpdateManager.DEFAULT_RELEASE_API_URL,
-            appLockEnabled = prefs[Keys.APP_LOCK_ENABLED] ?: false,
-            appLockPinHash = prefs[Keys.APP_LOCK_PIN_HASH]
-        )
-    }
+            BrowserSettings(
+                defaultThreadCount = (prefs[Keys.DEFAULT_THREADS] ?: DownloadRequest.DEFAULT_THREAD_COUNT)
+                    .coerceIn(DownloadRequest.MIN_THREAD_COUNT, DownloadRequest.MAX_THREAD_COUNT),
+                maxConcurrentDownloads = (prefs[Keys.MAX_CONCURRENT] ?: 3).coerceIn(1, 6),
+                wifiOnlyDownloads = prefs[Keys.WIFI_ONLY] ?: false,
+                adBlockEnabled = prefs[Keys.ADBLOCK] ?: true,
+                popupBlockerEnabled = prefs[Keys.POPUP_BLOCKER] ?: true,
+                cosmeticFilteringEnabled = prefs[Keys.COSMETIC_FILTER] ?: true,
+                allowlistedSites = prefs[Keys.ALLOWLISTED_SITES] ?: emptySet(),
+                filterListUrl = prefs[Keys.FILTER_LIST_URL]?.takeIf { it.isNotBlank() }
+                    ?: AdBlocker.DEFAULT_EASYLIST_URL,
+                httpsOnlyMode = prefs[Keys.HTTPS_ONLY] ?: true,
+                forceDarkWebPages = prefs[Keys.FORCE_DARK] ?: true,
+                desktopModeDefault = prefs[Keys.DESKTOP_DEFAULT] ?: false,
+                liteModeEnabled = prefs[Keys.LITE_MODE] ?: false,
+                backgroundAudioEnabled = prefs[Keys.BG_AUDIO] ?: false,
+                dohProvider = DohProvider.fromId(prefs[Keys.DOH_PROVIDER]),
+                privacyMode = PrivacyMode.fromId(prefs[Keys.PRIVACY_MODE]),
+                privacyProfile = PrivacyServerProfile.fromId(prefs[Keys.PRIVACY_PROFILE]),
+                customProxy = CustomProxyConfig(
+                    type = ProxyType.fromId(prefs[Keys.PROXY_TYPE]),
+                    host = prefs[Keys.PROXY_HOST].orEmpty(),
+                    port = (prefs[Keys.PROXY_PORT] ?: 1080).coerceIn(1, 65535),
+                    username = prefs[Keys.PROXY_USER].orEmpty(),
+                    password = prefs[Keys.PROXY_PASS].orEmpty(),
+                    bypassForDownloads = prefs[Keys.PROXY_BYPASS_DL] ?: true
+                ),
+                searchEngine = SearchEngine.fromId(prefs[Keys.SEARCH_ENGINE]),
+                updateApiUrl = prefs[Keys.UPDATE_API_URL]?.takeIf { it.isNotBlank() }
+                    ?: AppUpdateManager.DEFAULT_RELEASE_API_URL,
+                appLockEnabled = prefs[Keys.APP_LOCK_ENABLED] ?: false,
+                appLockPinHash = prefs[Keys.APP_LOCK_PIN_HASH]
+            )
+        }
 
     suspend fun setDefaultThreadCount(threads: Int) {
         val clamped = threads.coerceIn(DownloadRequest.MIN_THREAD_COUNT, DownloadRequest.MAX_THREAD_COUNT)
@@ -85,6 +116,18 @@ class BrowserPreferences(private val context: Context) {
 
     suspend fun setPopupBlockerEnabled(enabled: Boolean) {
         context.velocityDataStore.edit { it[Keys.POPUP_BLOCKER] = enabled }
+    }
+
+    suspend fun setCosmeticFilteringEnabled(enabled: Boolean) {
+        context.velocityDataStore.edit { it[Keys.COSMETIC_FILTER] = enabled }
+    }
+
+    suspend fun setAllowlistedSites(sites: Set<String>) {
+        context.velocityDataStore.edit { it[Keys.ALLOWLISTED_SITES] = sites }
+    }
+
+    suspend fun setFilterListUrl(url: String) {
+        context.velocityDataStore.edit { it[Keys.FILTER_LIST_URL] = url.trim().ifBlank { AdBlocker.DEFAULT_EASYLIST_URL } }
     }
 
     suspend fun setHttpsOnlyMode(enabled: Boolean) {
@@ -109,6 +152,28 @@ class BrowserPreferences(private val context: Context) {
 
     suspend fun setDohProvider(provider: DohProvider) {
         context.velocityDataStore.edit { it[Keys.DOH_PROVIDER] = provider.id }
+    }
+
+    suspend fun setPrivacyMode(mode: PrivacyMode) {
+        context.velocityDataStore.edit { it[Keys.PRIVACY_MODE] = mode.id }
+    }
+
+    suspend fun setPrivacyProfile(profile: PrivacyServerProfile) {
+        context.velocityDataStore.edit {
+            it[Keys.PRIVACY_PROFILE] = profile.id
+            it[Keys.DOH_PROVIDER] = DohProvider.fromProfile(profile).id
+        }
+    }
+
+    suspend fun setCustomProxy(config: CustomProxyConfig) {
+        context.velocityDataStore.edit {
+            it[Keys.PROXY_TYPE] = config.type.id
+            it[Keys.PROXY_HOST] = config.host.trim()
+            it[Keys.PROXY_PORT] = config.port.coerceIn(1, 65535)
+            it[Keys.PROXY_USER] = config.username
+            it[Keys.PROXY_PASS] = config.password
+            it[Keys.PROXY_BYPASS_DL] = config.bypassForDownloads
+        }
     }
 
     suspend fun setSearchEngine(engine: SearchEngine) {

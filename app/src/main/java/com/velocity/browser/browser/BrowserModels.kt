@@ -1,9 +1,13 @@
 package com.velocity.browser.browser
 
 import androidx.compose.runtime.Immutable
+import com.velocity.browser.adblock.AdBlocker
 import com.velocity.browser.adblock.DetectedMedia
 import com.velocity.browser.downloader.DohProvider
 import com.velocity.browser.downloader.DownloadRequest
+import com.velocity.browser.privacy.CustomProxyConfig
+import com.velocity.browser.privacy.PrivacyMode
+import com.velocity.browser.privacy.PrivacyServerProfile
 import java.util.UUID
 
 enum class SearchEngine(
@@ -79,12 +83,18 @@ data class BrowserSettings(
     val wifiOnlyDownloads: Boolean = false,
     val adBlockEnabled: Boolean = true,
     val popupBlockerEnabled: Boolean = true,
+    val cosmeticFilteringEnabled: Boolean = true,
+    val allowlistedSites: Set<String> = emptySet(),
+    val filterListUrl: String = AdBlocker.DEFAULT_EASYLIST_URL,
     val httpsOnlyMode: Boolean = true,
     val forceDarkWebPages: Boolean = true,
     val desktopModeDefault: Boolean = false,
     val liteModeEnabled: Boolean = false,
     val backgroundAudioEnabled: Boolean = false,
     val dohProvider: DohProvider = DohProvider.OFF,
+    val privacyMode: PrivacyMode = PrivacyMode.OFF,
+    val privacyProfile: PrivacyServerProfile = PrivacyServerProfile.CLOUDFLARE,
+    val customProxy: CustomProxyConfig = CustomProxyConfig(),
     val searchEngine: SearchEngine = SearchEngine.GOOGLE,
     val updateApiUrl: String = AppUpdateManager.DEFAULT_RELEASE_API_URL,
     val appLockEnabled: Boolean = false,
@@ -100,12 +110,12 @@ data class SpeedDialItem(
 ) {
     companion object {
         val DEFAULT_ITEMS = listOf(
-            SpeedDialItem("Google", "https://www.google.com", "G", 0xFF4285F4),
-            SpeedDialItem("YouTube", "https://m.youtube.com", "YT", 0xFFFF3D57),
+            SpeedDialItem("Google", "https://www.google.com", "G", 0xFF4FC3F7),
+            SpeedDialItem("YouTube", "https://m.youtube.com", "YT", 0xFFFF4D6D),
             SpeedDialItem("GitHub", "https://github.com", "GH", 0xFF00E5FF),
             SpeedDialItem("Wikipedia", "https://en.m.wikipedia.org", "W", 0xFF90CAF9),
-            SpeedDialItem("Archive", "https://archive.org", "IA", 0xFF80CBC4),
-            SpeedDialItem("DuckDuckGo", "https://duckduckgo.com", "DD", 0xFFFF8A65),
+            SpeedDialItem("Archive", "https://archive.org", "IA", 0xFF4DD0E1),
+            SpeedDialItem("DuckDuckGo", "https://duckduckgo.com", "DD", 0xFFFF9E80),
             SpeedDialItem("Reddit", "https://www.reddit.com", "R", 0xFFFF7043),
             SpeedDialItem("APKMirror", "https://www.apkmirror.com", "AP", 0xFF00E676)
         )

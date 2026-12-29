@@ -1,12 +1,15 @@
 package com.velocity.browser.ui
 
+import android.content.Intent
 import android.view.ViewGroup
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -18,7 +21,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -69,9 +71,11 @@ import com.velocity.browser.browser.SecurityLockManager
 import com.velocity.browser.downloader.DownloadStatus
 import com.velocity.browser.downloader.DownloadViewModel
 import com.velocity.browser.media.FullscreenVideoOverlay
+import com.velocity.browser.privacy.VpnConnectionState
 import com.velocity.browser.ui.components.BottomBrowserToolbar
 import com.velocity.browser.ui.components.FindInPageBar
 import com.velocity.browser.ui.components.MediaSnifferSheet
+import com.velocity.browser.ui.components.PrivacyCenterSheet
 import com.velocity.browser.ui.components.QuickMenuSheet
 import com.velocity.browser.ui.screens.DownloadsScreen
 import com.velocity.browser.ui.screens.HistoryBookmarksScreen
@@ -80,7 +84,6 @@ import com.velocity.browser.ui.screens.SettingsScreen
 import com.velocity.browser.ui.screens.TabSwitcherScreen
 import com.velocity.browser.ui.theme.BorderSubtle
 import com.velocity.browser.ui.theme.CrimsonError
-import com.velocity.browser.ui.theme.CyanGlow
 import com.velocity.browser.ui.theme.ElectricCyan
 import com.velocity.browser.ui.theme.OledBlack
 import com.velocity.browser.ui.theme.SurfaceDark
@@ -93,7 +96,8 @@ import kotlinx.coroutines.flow.merge
 fun VelocityApp(
     browserController: BrowserController,
     downloadViewModel: DownloadViewModel,
-    onEnterPip: () -> Unit = {}
+    onEnterPip: () -> Unit = {},
+    onRequestVpnConsent: (Intent) -> Unit = {}
 ) {
     val context = LocalContext.current
     val activity = context as? FragmentActivity
@@ -112,6 +116,10 @@ fun VelocityApp(
     val isCheckingUpdate by browserController.isCheckingUpdate.collectAsState()
     val pendingScreen by browserController.pendingProtectedScreen.collectAsState()
     val pendingIncognito by browserController.pendingProtectedIncognito.collectAsState()
+    val privacyTelemetry by browserController.privacyTelemetry.collectAsState()
+    val totalAdsBlocked by browserController.totalAdsBlocked.collectAsState()
+    val isTestingLatency by browserController.isTestingLatency.collectAsState()
+    val isUpdatingFilters by browserController.isUpdatingFilters.collectAsState()
 
     val downloads by downloadViewModel.downloads.collectAsState()
     val speedHistory by downloadViewModel.speedHistory.collectAsState()
@@ -121,9 +129,11 @@ fun VelocityApp(
     val duplicatePrompt by downloadViewModel.duplicatePrompt.collectAsState()
 
     val activeTab = tabs.firstOrNull { it.id == activeTabId } ?: tabs.first()
+    val isPrivacyProtected = privacyTelemetry.state == VpnConnectionState.CONNECTED
 
     var showMenuSheet by remember { mutableStateOf(false) }
     var showMediaSheet by remember { mutableStateOf(false) }
+    var showPrivacySheet by remember { mutableStateOf(false) }
     var showPinPrompt by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -133,7 +143,6 @@ fun VelocityApp(
         }
     }
 
-    // Trigger BiometricPrompt automatically when a protected route is requested
     LaunchedEffect(pendingScreen, pendingIncognito) {
         if (pendingScreen != null || pendingIncognito) {
             if (activity != null && SecurityLockManager.canUseBiometric(activity)) {
@@ -158,14 +167,15 @@ fun VelocityApp(
     ) {
         AnimatedContent(
             targetState = currentScreen,
-            transitionSpec = { fadeIn() togetherWith fadeOut() },
+            transitionSpec = {
+                (fadeIn(tween(180)) + slideInVertically(tween(180)) { it / 28 }) togetherWith fadeOut(tween(140))
+            },
             label = "screenTransition",
             modifier = Modifier.fillMaxSize()
         ) { screen ->
             when (screen) {
                 AppScreen.BROWSER -> {
                     Column(modifier = Modifier.fillMaxSize()) {
-                        // In-App Auto-Updater Banner
                         AnimatedVisibility(visible = availableUpdate != null) {
                             availableUpdate?.let { update ->
                                 Row(
@@ -199,6 +209,8 @@ fun VelocityApp(
                                 HomeSpeedDialScreen(
                                     isIncognito = activeTab.isIncognito,
                                     searchEngine = settings.searchEngine,
+                                    privacyTelemetry = privacyTelemetry,
+                                    totalAdsBlocked = totalAdsBlocked,
                                     recentDownloads = downloads,
                                     totalSpeedBytesPerSec = totalSpeed,
                                     onSearchSubmit = { browserController.openUrlOrSearch(it) },
@@ -208,7 +220,8 @@ fun VelocityApp(
                                     onSwitchSearchEngine = {
                                         val next = if (settings.searchEngine == SearchEngine.GOOGLE) SearchEngine.DUCKDUCKGO else SearchEngine.GOOGLE
                                         browserController.setSearchEngine(next)
-                                    }
+                                    },
+                                    onOpenPrivacyCenter = { showPrivacySheet = true }
                                 )
                             } else {
                                 key(activeTab.id) {
@@ -262,6 +275,7 @@ fun VelocityApp(
                             activeDownloadCount = activeDownloadCount,
                             totalSpeedBytesPerSec = totalSpeed,
                             isAdBlockSiteAllowed = browserController.isCurrentSiteAdBlockAllowed(),
+                            isPrivacyProtected = isPrivacyProtected,
                             onBack = { browserController.goBack() },
                             onForward = { browserController.goForward() },
                             onReloadOrStop = { browserController.reloadOrStop() },
@@ -269,7 +283,7 @@ fun VelocityApp(
                             onOpenTabs = { browserController.navigateTo(AppScreen.TABS) },
                             onOpenDownloads = { browserController.navigateTo(AppScreen.DOWNLOADS) },
                             onOpenMenu = { showMenuSheet = true },
-                            onToggleSiteShield = { browserController.toggleSiteAdBlock() },
+                            onOpenPrivacyCenter = { showPrivacySheet = true },
                             onSwipePreviousTab = { browserController.switchTabRelative(-1) },
                             onSwipeNextTab = { browserController.switchTabRelative(+1) }
                         )
@@ -333,8 +347,10 @@ fun VelocityApp(
                     onSearchEngineChanged = { browserController.setSearchEngine(it) },
                     onDohProviderChanged = { browserController.setDohProvider(it) },
                     onAdBlockChanged = { browserController.setAdBlockEnabled(it) },
+                    onCosmeticFilteringChanged = { browserController.setCosmeticFilteringEnabled(it) },
                     onPopupBlockerChanged = { browserController.setPopupBlockerEnabled(it) },
                     onHttpsOnlyChanged = { browserController.setHttpsOnlyMode(it) },
+                    onOpenPrivacyCenter = { showPrivacySheet = true },
                     onForceDarkChanged = { browserController.setForceDarkWebPages(it) },
                     onDesktopDefaultChanged = { browserController.setDesktopModeDefault(it) },
                     onLiteModeChanged = { browserController.setLiteModeEnabled(it) },
@@ -349,7 +365,6 @@ fun VelocityApp(
             }
         }
 
-        // Fullscreen HTML5 video overlay with gesture controls + PiP + Background Audio
         fullscreenVideo?.let { fs ->
             FullscreenVideoOverlay(
                 customView = fs.view,
@@ -366,18 +381,43 @@ fun VelocityApp(
             hostState = snackbarHostState,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = if (currentScreen == AppScreen.BROWSER) 114.dp else 16.dp, start = 16.dp, end = 16.dp)
+                .padding(bottom = if (currentScreen == AppScreen.BROWSER) 118.dp else 16.dp, start = 16.dp, end = 16.dp)
         ) { data ->
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(14.dp))
                     .background(SurfaceDark)
-                    .border(1.dp, ElectricCyan.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                    .border(1.dp, ElectricCyan.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
                     .padding(horizontal = 14.dp, vertical = 10.dp)
             ) {
                 Text(text = data.visuals.message, color = TextPrimary, fontSize = 13.sp)
             }
         }
+    }
+
+    if (showPrivacySheet) {
+        PrivacyCenterSheet(
+            settings = settings,
+            telemetry = privacyTelemetry,
+            currentPageUrl = activeTab.url,
+            tabBlockedCount = activeTab.blockedCount,
+            totalBlockedCount = totalAdsBlocked,
+            totalRuleCount = browserController.adBlocker.totalRuleCount(),
+            isSiteAllowlisted = browserController.isCurrentSiteAdBlockAllowed(),
+            isTestingLatency = isTestingLatency,
+            isUpdatingFilters = isUpdatingFilters,
+            onDismiss = { showPrivacySheet = false },
+            onTogglePrivacyPower = { browserController.togglePrivacyShield(onRequestVpnConsent) },
+            onSelectProfile = { browserController.selectPrivacyProfile(it) },
+            onApplyCustomProxy = { browserController.applyAndEnableCustomProxy(it) },
+            onDisconnectPrivacy = { browserController.disconnectPrivacy() },
+            onTestLatency = { browserController.testPrivacyLatency() },
+            onToggleGlobalAdBlock = { browserController.setAdBlockEnabled(it) },
+            onToggleCosmeticFilter = { browserController.setCosmeticFilteringEnabled(it) },
+            onTogglePopupBlocker = { browserController.setPopupBlockerEnabled(it) },
+            onToggleSiteShield = { browserController.toggleSiteAdBlock() },
+            onUpdateFilterList = { browserController.updateFilterList(it) }
+        )
     }
 
     if (showMenuSheet) {
@@ -387,6 +427,7 @@ fun VelocityApp(
             forceDarkEnabled = settings.forceDarkWebPages,
             liteModeEnabled = settings.liteModeEnabled,
             backgroundAudioEnabled = settings.backgroundAudioEnabled,
+            isPrivacyProtected = isPrivacyProtected,
             isSiteShieldPaused = browserController.isCurrentSiteAdBlockAllowed(),
             onDismiss = { showMenuSheet = false },
             onNewTab = { browserController.openNewTab(incognito = false) },
@@ -400,6 +441,7 @@ fun VelocityApp(
             onToggleForceDark = { browserController.setForceDarkWebPages(!settings.forceDarkWebPages) },
             onToggleLiteMode = { browserController.setLiteModeEnabled(!settings.liteModeEnabled) },
             onToggleBgAudio = { browserController.setBackgroundAudioEnabled(!settings.backgroundAudioEnabled) },
+            onOpenPrivacyCenter = { showPrivacySheet = true },
             onToggleSiteShield = { browserController.toggleSiteAdBlock() },
             onOpenSettings = { browserController.navigateTo(AppScreen.SETTINGS) }
         )
@@ -414,7 +456,6 @@ fun VelocityApp(
         )
     }
 
-    // Download Deduplication Guard Dialog
     duplicatePrompt?.let { dup ->
         AlertDialog(
             onDismissRequest = { downloadViewModel.dismissDuplicatePrompt() },
@@ -446,7 +487,6 @@ fun VelocityApp(
         )
     }
 
-    // HLS Quality Picker Dialog
     hlsPicker?.let { state ->
         AlertDialog(
             onDismissRequest = { browserController.dismissHlsPicker() },
@@ -489,7 +529,6 @@ fun VelocityApp(
         )
     }
 
-    // PIN Unlock Dialog fallback
     if (showPinPrompt && (pendingScreen != null || pendingIncognito)) {
         var entered by remember { mutableStateOf("") }
         var wrong by remember { mutableStateOf(false) }
@@ -510,10 +549,7 @@ fun VelocityApp(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = entered,
-                        onValueChange = {
-                            entered = it
-                            wrong = false
-                        },
+                        onValueChange = { entered = it; wrong = false },
                         visualTransformation = PasswordVisualTransformation(),
                         singleLine = true,
                         isError = wrong,

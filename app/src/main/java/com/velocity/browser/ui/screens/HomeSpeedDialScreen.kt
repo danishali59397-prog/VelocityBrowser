@@ -1,5 +1,7 @@
 package com.velocity.browser.ui.screens
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -24,8 +26,11 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -41,6 +46,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -53,9 +59,15 @@ import com.velocity.browser.browser.SpeedDialItem
 import com.velocity.browser.data.DownloadEntity
 import com.velocity.browser.downloader.DownloadStatus
 import com.velocity.browser.downloader.DownloadUtils
+import com.velocity.browser.privacy.PrivacyMode
+import com.velocity.browser.privacy.PrivacyTelemetry
+import com.velocity.browser.privacy.VpnConnectionState
+import com.velocity.browser.ui.theme.AuroraViolet
+import com.velocity.browser.ui.theme.AuroraVioletGlow
 import com.velocity.browser.ui.theme.BorderSubtle
 import com.velocity.browser.ui.theme.CyanGlow
 import com.velocity.browser.ui.theme.ElectricCyan
+import com.velocity.browser.ui.theme.EmeraldGlow
 import com.velocity.browser.ui.theme.EmeraldSuccess
 import com.velocity.browser.ui.theme.IncognitoPurple
 import com.velocity.browser.ui.theme.IncognitoSurface
@@ -70,6 +82,8 @@ import com.velocity.browser.ui.theme.TextTertiary
 fun HomeSpeedDialScreen(
     isIncognito: Boolean,
     searchEngine: SearchEngine,
+    privacyTelemetry: PrivacyTelemetry,
+    totalAdsBlocked: Long,
     recentDownloads: List<DownloadEntity>,
     totalSpeedBytesPerSec: Long,
     onSearchSubmit: (String) -> Unit,
@@ -77,11 +91,25 @@ fun HomeSpeedDialScreen(
     onOpenDownloads: () -> Unit,
     onOpenDownloadFile: (DownloadEntity) -> Unit,
     onSwitchSearchEngine: () -> Unit,
+    onOpenPrivacyCenter: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var query by remember { mutableStateOf("") }
+    val clipboard = LocalClipboardManager.current
+    val clipUrl = remember {
+        clipboard.getText()?.text?.trim()?.takeIf {
+            it.startsWith("http://") || it.startsWith("https://")
+        }
+    }
+
+    val isProtected = privacyTelemetry.state == VpnConnectionState.CONNECTED
     val accent = if (isIncognito) IncognitoPurple else ElectricCyan
-    val bgTop = if (isIncognito) IncognitoSurface else Color(0xFF0E1624)
+    val bgTop = if (isIncognito) IncognitoSurface else Color(0xFF0C1526)
+    val privacyColor by animateColorAsState(
+        targetValue = if (isProtected) EmeraldSuccess else ElectricCyan,
+        animationSpec = tween(220),
+        label = "homePrivacyColor"
+    )
 
     LazyColumn(
         modifier = modifier
@@ -91,113 +119,226 @@ fun HomeSpeedDialScreen(
                     colors = listOf(bgTop, OledBlack, OledBlack)
                 )
             ),
-        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(22.dp)
+        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
-        // Hero Branding
+        // Hero Branding with ambient Aurora halo
         item {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 22.dp),
+                    .padding(top = 18.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Box(
                     modifier = Modifier
-                        .size(62.dp)
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(accent.copy(alpha = 0.14f))
-                        .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(20.dp)),
+                        .size(86.dp)
+                        .background(
+                            Brush.radialGradient(
+                                colors = listOf(
+                                    (if (isIncognito) IncognitoPurple else AuroraViolet).copy(alpha = 0.24f),
+                                    accent.copy(alpha = 0.14f),
+                                    Color.Transparent
+                                )
+                            )
+                        ),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = if (isIncognito) Icons.Rounded.VisibilityOff else Icons.Rounded.Bolt,
-                        contentDescription = null,
-                        tint = accent,
-                        modifier = Modifier.size(34.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(60.dp)
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(SurfaceDark)
+                            .border(
+                                width = 1.4.dp,
+                                brush = Brush.linearGradient(
+                                    listOf(accent, if (isIncognito) IncognitoPurple else AuroraViolet)
+                                ),
+                                shape = RoundedCornerShape(20.dp)
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (isIncognito) Icons.Rounded.VisibilityOff else Icons.Rounded.Bolt,
+                            contentDescription = null,
+                            tint = accent,
+                            modifier = Modifier.size(32.dp)
+                        )
+                    }
                 }
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(6.dp))
                 Text(
                     text = if (isIncognito) "PRIVATE SESSION" else "VELOCITY",
                     color = TextPrimary,
                     fontSize = 24.sp,
                     fontWeight = FontWeight.ExtraBold,
-                    letterSpacing = 3.sp
+                    letterSpacing = 4.sp
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = if (isIncognito) {
-                        "History, cookies, and form data clear on tab close"
+                        "Isolated profile • Zero traces on close"
                     } else {
-                        "Multi-Stream Turbo Engine • Shield Active"
+                        "Aurora Engine • Multi-Stream Downloads"
                     },
                     color = TextSecondary,
                     fontSize = 12.sp,
                     textAlign = TextAlign.Center
                 )
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                // Live Privacy & Shield Telemetry Strip
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(if (isProtected) EmeraldGlow else SurfaceDark)
+                            .border(
+                                1.dp,
+                                if (isProtected) EmeraldSuccess.copy(alpha = 0.6f) else BorderSubtle,
+                                RoundedCornerShape(20.dp)
+                            )
+                            .clickable { onOpenPrivacyCenter() }
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(privacyColor)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Icon(Icons.Rounded.Security, null, tint = privacyColor, modifier = Modifier.size(14.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = when {
+                                isProtected && privacyTelemetry.mode == PrivacyMode.CUSTOM_PROXY -> "Proxy Active"
+                                isProtected && privacyTelemetry.latencyMs > 0 -> "${privacyTelemetry.activeProfile.shortName} • ${privacyTelemetry.latencyMs}ms"
+                                isProtected -> "${privacyTelemetry.activeProfile.shortName} Shield"
+                                else -> "DNS Shield Off"
+                            },
+                            color = privacyColor,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            style = TextStyle(fontFeatureSettings = "tnum")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(if (totalAdsBlocked > 0) CyanGlow else SurfaceDark)
+                            .border(
+                                1.dp,
+                                if (totalAdsBlocked > 0) ElectricCyan.copy(alpha = 0.45f) else BorderSubtle,
+                                RoundedCornerShape(20.dp)
+                            )
+                            .clickable { onOpenPrivacyCenter() }
+                            .padding(horizontal = 11.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.Shield, null, tint = ElectricCyan, modifier = Modifier.size(13.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = "$totalAdsBlocked blocked",
+                            color = ElectricCyan,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            style = TextStyle(fontFeatureSettings = "tnum")
+                        )
+                    }
+                }
             }
         }
 
-        // Home Search Bar
+        // Home Search Omnibar + Clipboard quick paste chip
         item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(SurfaceDark)
-                    .border(1.dp, BorderSubtle, RoundedCornerShape(16.dp))
-                    .padding(horizontal = 14.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Search,
-                    contentDescription = "Search",
-                    tint = accent,
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(modifier = Modifier.width(10.dp))
-                BasicTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    singleLine = true,
-                    textStyle = TextStyle(color = TextPrimary, fontSize = 15.sp),
-                    cursorBrush = SolidColor(accent),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(
-                        onSearch = {
-                            if (query.isNotBlank()) {
-                                val submitted = query.trim()
-                                query = ""
-                                onSearchSubmit(submitted)
-                            }
-                        }
-                    ),
-                    modifier = Modifier.weight(1f),
-                    decorationBox = { inner ->
-                        if (query.isEmpty()) {
-                            Text(
-                                text = "Search ${searchEngine.displayName} or paste URL…",
-                                color = TextTertiary,
-                                fontSize = 14.sp
-                            )
-                        }
-                        inner()
-                    }
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = if (searchEngine == SearchEngine.GOOGLE) "G" else "DDG",
-                    color = accent,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(accent.copy(alpha = 0.14f))
-                        .clickable { onSwitchSearchEngine() }
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                )
+                        .fillMaxWidth()
+                        .height(54.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(SurfaceDark)
+                        .border(
+                            1.dp,
+                            Brush.linearGradient(listOf(accent.copy(alpha = 0.45f), BorderSubtle)),
+                            RoundedCornerShape(18.dp)
+                        )
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Rounded.Search, "Search", tint = accent, modifier = Modifier.size(20.dp))
+                    Spacer(modifier = Modifier.width(10.dp))
+                    BasicTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        singleLine = true,
+                        textStyle = TextStyle(color = TextPrimary, fontSize = 15.sp),
+                        cursorBrush = SolidColor(accent),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(
+                            onSearch = {
+                                if (query.isNotBlank()) {
+                                    val submitted = query.trim()
+                                    query = ""
+                                    onSearchSubmit(submitted)
+                                }
+                            }
+                        ),
+                        modifier = Modifier.weight(1f),
+                        decorationBox = { inner ->
+                            if (query.isEmpty()) {
+                                Text(
+                                    text = "Search ${searchEngine.displayName} or enter URL…",
+                                    color = TextTertiary,
+                                    fontSize = 14.sp
+                                )
+                            }
+                            inner()
+                        }
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (searchEngine == SearchEngine.GOOGLE) "G" else "DDG",
+                        color = accent,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(accent.copy(alpha = 0.14f))
+                            .clickable { onSwitchSearchEngine() }
+                            .padding(horizontal = 9.dp, vertical = 5.dp)
+                    )
+                }
+
+                if (!clipUrl.isNullOrBlank()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(AuroraVioletGlow)
+                            .border(1.dp, AuroraViolet.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                            .clickable { onSearchSubmit(clipUrl) }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.ContentPaste, null, tint = IncognitoPurple, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Open copied link: $clipUrl",
+                            color = TextPrimary,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
         }
 
@@ -207,9 +348,9 @@ fun HomeSpeedDialScreen(
                 Text(
                     text = "SPEED DIAL",
                     color = TextSecondary,
-                    fontSize = 11.sp,
+                    fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.2.sp
+                    letterSpacing = 1.4.sp
                 )
                 val rows = SpeedDialItem.DEFAULT_ITEMS.chunked(4)
                 rows.forEach { rowItems ->
@@ -221,18 +362,19 @@ fun HomeSpeedDialScreen(
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .clip(RoundedCornerShape(16.dp))
+                                    .clip(RoundedCornerShape(18.dp))
                                     .background(SurfaceDark)
-                                    .border(1.dp, BorderSubtle, RoundedCornerShape(16.dp))
+                                    .border(1.dp, BorderSubtle, RoundedCornerShape(18.dp))
                                     .clickable { onShortcutClick(item.url) }
                                     .padding(vertical = 14.dp, horizontal = 4.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(38.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(item.accentHex).copy(alpha = 0.16f)),
+                                        .size(40.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(Color(item.accentHex).copy(alpha = 0.14f))
+                                        .border(1.dp, Color(item.accentHex).copy(alpha = 0.30f), RoundedCornerShape(14.dp)),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
@@ -262,9 +404,9 @@ fun HomeSpeedDialScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
+                    .clip(RoundedCornerShape(20.dp))
                     .background(SurfaceDark)
-                    .border(1.dp, BorderSubtle, RoundedCornerShape(18.dp))
+                    .border(1.dp, BorderSubtle, RoundedCornerShape(20.dp))
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -274,19 +416,9 @@ fun HomeSpeedDialScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Rounded.Download,
-                            contentDescription = null,
-                            tint = ElectricCyan,
-                            modifier = Modifier.size(18.dp)
-                        )
+                        Icon(Icons.Rounded.Download, null, tint = ElectricCyan, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "Recent Downloads",
-                            color = TextPrimary,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                        Text("Recent Downloads", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                         if (totalSpeedBytesPerSec > 0L) {
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
@@ -294,6 +426,7 @@ fun HomeSpeedDialScreen(
                                 color = ElectricCyan,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
+                                style = TextStyle(fontFeatureSettings = "tnum"),
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(6.dp))
                                     .background(CyanGlow)
@@ -312,7 +445,7 @@ fun HomeSpeedDialScreen(
 
                 if (recentDownloads.isEmpty()) {
                     Text(
-                        text = "No downloads yet. Browse any site or tap Downloads → + to turbo-fetch files.",
+                        text = "No downloads yet. Browse any site or tap Downloads → + for multi-stream downloads.",
                         color = TextSecondary,
                         fontSize = 12.sp
                     )
@@ -329,21 +462,13 @@ fun HomeSpeedDialScreen(
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(SurfaceElevated)
                                 .clickable {
-                                    if (status == DownloadStatus.COMPLETED) {
-                                        onOpenDownloadFile(entity)
-                                    } else {
-                                        onOpenDownloads()
-                                    }
+                                    if (status == DownloadStatus.COMPLETED) onOpenDownloadFile(entity) else onOpenDownloads()
                                 }
                                 .padding(10.dp)
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(
-                                    imageVector = if (status == DownloadStatus.COMPLETED) {
-                                        Icons.Rounded.CheckCircle
-                                    } else {
-                                        Icons.Rounded.Bolt
-                                    },
+                                    imageVector = if (status == DownloadStatus.COMPLETED) Icons.Rounded.CheckCircle else Icons.Rounded.Bolt,
                                     contentDescription = null,
                                     tint = if (status == DownloadStatus.COMPLETED) EmeraldSuccess else ElectricCyan,
                                     modifier = Modifier.size(16.dp)
@@ -360,23 +485,17 @@ fun HomeSpeedDialScreen(
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = if (status == DownloadStatus.COMPLETED) {
-                                        DownloadUtils.formatBytes(entity.downloadedBytes)
-                                    } else {
-                                        "${(pct * 100).toInt()}%"
-                                    },
+                                    text = if (status == DownloadStatus.COMPLETED) DownloadUtils.formatBytes(entity.downloadedBytes) else "${(pct * 100).toInt()}%",
                                     color = TextSecondary,
-                                    fontSize = 11.sp
+                                    fontSize = 11.sp,
+                                    style = TextStyle(fontFeatureSettings = "tnum")
                                 )
                             }
                             if (status != DownloadStatus.COMPLETED && entity.totalBytes > 0L) {
                                 Spacer(modifier = Modifier.height(6.dp))
                                 LinearProgressIndicator(
                                     progress = { pct },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(3.dp)
-                                        .clip(RoundedCornerShape(2.dp)),
+                                    modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)),
                                     color = ElectricCyan,
                                     trackColor = BorderSubtle
                                 )

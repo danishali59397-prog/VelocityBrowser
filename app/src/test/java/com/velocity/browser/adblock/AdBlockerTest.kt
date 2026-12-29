@@ -69,4 +69,65 @@ class AdBlockerTest {
         assertTrue(blocker.shouldBlockRedirect("https://promo.xyz/redirect.php?z=123", "https://movies.example"))
         assertFalse(blocker.shouldBlockRedirect("https://movies.example/watch/2", "https://movies.example/watch/1"))
     }
+
+    @Test
+    fun `blocks tracker domains at DNS layer and increments DNS counter`() {
+        val blocker = AdBlocker()
+        assertTrue(blocker.shouldBlockDnsHost("telemetry.doubleclick.net."))
+        assertTrue(blocker.shouldBlockDnsHost("POPADS.NET"))
+        assertFalse(blocker.shouldBlockDnsHost("github.com"))
+        assertTrue(blocker.blockedDnsCount.get() >= 2L)
+
+        blocker.setSiteAllowlisted("doubleclick.net", true)
+        assertFalse(blocker.shouldBlockDnsHost("ads.doubleclick.net"))
+    }
+
+    @Test
+    fun `imports EasyList, hosts-file, path pattern, and cosmetic rules safely`() {
+        val blocker = AdBlocker()
+        val raw = """
+            ! EasyList header comment
+            #hosts comment without space
+            # hosts comment with space
+            [Adblock Plus 2.0]
+            @@||allowed.example.com^
+            ||new-tracker.example^${'$'}third-party
+            0.0.0.0 bad-host.example.org
+            127.0.0.1 localhost
+            /custom-ad-path/
+            ##.promo-overlay
+            ##.bad{injection}
+            ##.bad"quote
+        """.trimIndent()
+
+        val summary = blocker.importFilterRules(raw)
+        assertTrue(summary.domainsAdded == 2)
+        assertTrue(summary.patternsAdded == 1)
+        assertTrue(summary.cosmeticSelectorsAdded == 1)
+
+        assertTrue(blocker.shouldBlockDnsHost("sub.new-tracker.example"))
+        assertTrue(blocker.shouldBlockRequest("https://bad-host.example.org/pixel.gif", "https://news.org"))
+        assertTrue(blocker.shouldBlockRequest("https://site.org/custom-ad-path/banner.js", "https://site.org"))
+        assertFalse(blocker.shouldBlockDnsHost("localhost"))
+        assertFalse(blocker.shouldBlockDnsHost("allowed.example.com"))
+
+        val script = blocker.buildCosmeticHideScript("https://news.org")
+        assertTrue(script != null && script.contains(".promo-overlay"))
+        assertFalse(script!!.contains(".bad{injection}"))
+        assertFalse(script.contains(".bad\"quote"))
+    }
+
+    @Test
+    fun `disables cosmetic hiding script when allowlisted or turned off`() {
+        val blocker = AdBlocker()
+        assertTrue(blocker.buildCosmeticHideScript("https://example.com") != null)
+
+        blocker.setSiteAllowlisted("example.com", true)
+        assertFalse(blocker.buildCosmeticHideScript("https://www.example.com/page") != null)
+
+        blocker.setSiteAllowlisted("example.com", false)
+        blocker.cosmeticFilteringEnabled = false
+        assertFalse(blocker.buildCosmeticHideScript("https://example.com") != null)
+    }
 }
+

@@ -519,6 +519,9 @@ class WebViewManager(
                     canForward = view?.canGoForward() == true
                 )
                 injectMediaSnifferScript(view)
+                adBlocker.buildCosmeticHideScript(safeUrl)?.let { cssJs ->
+                    view?.evaluateJavascript(cssJs, null)
+                }
             }
         }
 
