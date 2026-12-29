@@ -18,6 +18,7 @@ import com.velocity.browser.media.BackgroundAudioService
 import com.velocity.browser.media.HlsDownloader
 import com.velocity.browser.media.HlsPlaylistResult
 import com.velocity.browser.media.HlsVariant
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -25,6 +26,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -54,12 +56,15 @@ class BrowserController(
     val webViewManager = WebViewManager(appContext, adBlocker, this)
 
     val settings: StateFlow<BrowserSettings> = preferences.settingsFlow
+        .catch { emit(BrowserSettings()) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, BrowserSettings())
 
     val bookmarks: StateFlow<List<BookmarkEntity>> = repository.bookmarks
+        .catch { emit(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val history: StateFlow<List<HistoryEntity>> = repository.history
+        .catch { emit(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     private val initialTab = BrowserTab()
@@ -102,6 +107,8 @@ class BrowserController(
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
+    private var bgAudioServiceRunning = false
+
     init {
         restoreSessionTabs()
         viewModelScope.launch {
@@ -113,41 +120,46 @@ class BrowserController(
                 webViewManager.updateForceDarkAll(s.forceDarkWebPages)
                 webViewManager.updateLiteModeAll(s.liteModeEnabled)
                 webViewManager.updateBackgroundAudioAll(s.backgroundAudioEnabled)
-                HttpClientProvider.setDohProvider(s.dohProvider)
+                runCatching { HttpClientProvider.setDohProvider(s.dohProvider) }
 
-                if (s.backgroundAudioEnabled) {
+                if (s.backgroundAudioEnabled && !bgAudioServiceRunning) {
+                    bgAudioServiceRunning = true
                     BackgroundAudioService.start(appContext, activeTab().title)
-                } else {
+                } else if (!s.backgroundAudioEnabled && bgAudioServiceRunning) {
+                    bgAudioServiceRunning = false
                     BackgroundAudioService.stop(appContext)
                 }
             }
         }
-        // Gentle non-blocking update check on startup
+        // Delay startup update check until splash & first frame settle
         viewModelScope.launch {
+            delay(1500L)
             checkForUpdates(silentIfUpToDate = true)
         }
     }
 
     private fun restoreSessionTabs() {
         viewModelScope.launch {
-            val saved = repository.loadSavedTabs()
-            if (saved.isNotEmpty() && _tabs.value.size == 1 && _tabs.value.first().isHomePage) {
-                val restoredTabs = saved.map { e ->
-                    BrowserTab(
-                        id = e.id,
-                        url = e.url,
-                        title = e.title,
-                        scrollY = e.scrollY,
-                        isDesktopMode = e.isDesktopMode,
-                        isSecure = e.url.startsWith("https://"),
-                        isHibernated = !e.isActive && e.url.isNotBlank(),
-                        lastActiveAt = e.lastActiveAt
-                    )
+            runCatching {
+                val saved = repository.loadSavedTabs()
+                if (saved.isNotEmpty() && _tabs.value.size == 1 && _tabs.value.first().isHomePage) {
+                    val restoredTabs = saved.map { e ->
+                        BrowserTab(
+                            id = e.id,
+                            url = e.url,
+                            title = e.title,
+                            scrollY = e.scrollY,
+                            isDesktopMode = e.isDesktopMode,
+                            isSecure = e.url.startsWith("https://"),
+                            isHibernated = !e.isActive && e.url.isNotBlank(),
+                            lastActiveAt = e.lastActiveAt
+                        )
+                    }
+                    val activeId = saved.firstOrNull { it.isActive }?.id ?: restoredTabs.first().id
+                    _tabs.value = restoredTabs
+                    _activeTabId.value = activeId
+                    refreshBookmarkState(activeTab().url)
                 }
-                val activeId = saved.firstOrNull { it.isActive }?.id ?: restoredTabs.first().id
-                _tabs.value = restoredTabs
-                _activeTabId.value = activeId
-                refreshBookmarkState(activeTab().url)
             }
         }
     }
@@ -159,13 +171,13 @@ class BrowserController(
         }
         val activeId = _activeTabId.value
         viewModelScope.launch {
-            repository.saveSessionTabs(snapshotTabs, activeId)
+            runCatching { repository.saveSessionTabs(snapshotTabs, activeId) }
         }
     }
 
     fun activeTab(): BrowserTab {
         val currentId = _activeTabId.value
-        return _tabs.value.firstOrNull { it.id == currentId } ?: _tabs.value.first()
+        return _tabs.value.firstOrNull { it.id == currentId } ?: _tabs.value.firstOrNull() ?: initialTab
     }
 
     fun navigateTo(screen: AppScreen) {

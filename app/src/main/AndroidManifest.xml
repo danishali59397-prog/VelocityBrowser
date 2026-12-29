@@ -51,6 +51,12 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".CrashActivity"
+            android:exported="false"
+            android:process=":crash"
+            android:theme="@style/Theme.VelocityBrowser" />
+
         <service
             android:name=".downloader.DownloadForegroundService"
             android:exported="false"

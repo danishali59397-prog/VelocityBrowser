@@ -45,7 +45,12 @@ class DownloadForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val coordinator = (application as VelocityApplication).downloadCoordinator
+        val app = application as? VelocityApplication
+        if (app == null) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        val coordinator = app.downloadCoordinator
 
         when (intent?.action) {
             ACTION_PAUSE_ALL -> {
@@ -71,7 +76,11 @@ class DownloadForegroundService : Service() {
             indeterminate = true,
             isPaused = false
         )
-        startForegroundSafely(initialNotification)
+        if (!startForegroundSafely(initialNotification)) {
+            releaseLocks()
+            stopSelf()
+            return START_NOT_STICKY
+        }
 
         if (monitorJob == null || monitorJob?.isActive != true) {
             monitorJob = serviceScope.launch {
@@ -114,8 +123,10 @@ class DownloadForegroundService : Service() {
                             indeterminate = totalBytes <= 0L,
                             isPaused = false
                         )
-                        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                        nm.notify(NOTIFICATION_ID, notification)
+                        runCatching {
+                            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                            nm?.notify(NOTIFICATION_ID, notification)
+                        }
                     }
                     delay(1000L)
                 }
@@ -126,8 +137,7 @@ class DownloadForegroundService : Service() {
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
-        val coordinator = (application as VelocityApplication).downloadCoordinator
-        coordinator.pauseAll()
+        (application as? VelocityApplication)?.downloadCoordinator?.pauseAll()
         stopSelfWithLocks()
     }
 
@@ -137,43 +147,50 @@ class DownloadForegroundService : Service() {
         super.onDestroy()
     }
 
-    private fun startForegroundSafely(notification: Notification) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
-        }
+    private fun startForegroundSafely(notification: Notification): Boolean {
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            true
+        }.getOrDefault(false)
     }
 
     private fun acquireLocks() {
-        if (wakeLock == null) {
-            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "VelocityBrowser::DownloadWakeLock").apply {
-                setReferenceCounted(false)
+        runCatching {
+            if (wakeLock == null) {
+                val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "VelocityBrowser::DownloadWakeLock")?.apply {
+                    setReferenceCounted(false)
+                }
             }
-        }
-        if (wakeLock?.isHeld == false) {
-            wakeLock?.acquire(6 * 60 * 60 * 1000L)
+            if (wakeLock?.isHeld == false) {
+                wakeLock?.acquire(6 * 60 * 60 * 1000L)
+            }
         }
 
-        if (wifiLock == null) {
-            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-            } else {
-                @Suppress("DEPRECATION")
-                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+        runCatching {
+            if (wifiLock == null) {
+                val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                wifiLock = wm?.createWifiLock(mode, "VelocityBrowser::DownloadWifiLock")?.apply {
+                    setReferenceCounted(false)
+                }
             }
-            wifiLock = wm.createWifiLock(mode, "VelocityBrowser::DownloadWifiLock").apply {
-                setReferenceCounted(false)
+            if (wifiLock?.isHeld == false) {
+                wifiLock?.acquire()
             }
-        }
-        if (wifiLock?.isHeld == false) {
-            wifiLock?.acquire()
         }
     }
 

@@ -317,7 +317,7 @@ class WebViewManager(
 
     private fun clearIncognitoSession() {
         runCatching {
-            if (supportsMultiProfile) {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
                 val store = ProfileStore.getInstance()
                 val profile = store.getProfile(INCOGNITO_PROFILE_NAME)
                 profile?.cookieManager?.removeAllCookies(null)
@@ -330,7 +330,7 @@ class WebViewManager(
     }
 
     private fun cookieManagerForTab(isIncognito: Boolean): CookieManager {
-        if (isIncognito && supportsMultiProfile) {
+        if (isIncognito && WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
             runCatching {
                 val profile = ProfileStore.getInstance().getOrCreateProfile(INCOGNITO_PROFILE_NAME)
                 return profile.cookieManager
@@ -345,7 +345,7 @@ class WebViewManager(
         webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         webView.keepAudioAliveInBackground = backgroundAudioEnabled
 
-        if (tab.isIncognito && supportsMultiProfile) {
+        if (tab.isIncognito && WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
             runCatching { WebViewCompat.setProfile(webView, INCOGNITO_PROFILE_NAME) }
         }
 

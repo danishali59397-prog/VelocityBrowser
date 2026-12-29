@@ -12,6 +12,7 @@ import com.velocity.browser.data.DownloadDao
 import com.velocity.browser.data.DownloadEntity
 import com.velocity.browser.media.HlsDownloader
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -21,6 +22,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
@@ -41,11 +43,13 @@ class DownloadCoordinator(
     private val engine: SegmentedDownloadEngine = SegmentedDownloadEngine(),
     private val hlsDownloader: HlsDownloader = HlsDownloader()
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val exceptionHandler = CoroutineExceptionHandler { _, _ -> /* Guard background IO coroutines from crashing process */ }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + exceptionHandler)
     private val activeJobs = ConcurrentHashMap<Long, Job>()
     private val liveSpeeds = ConcurrentHashMap<Long, Long>()
 
     val allDownloads: StateFlow<List<DownloadEntity>> = downloadDao.observeAllDownloads()
+        .catch { emit(emptyList()) }
         .stateIn(scope, SharingStarted.Eagerly, emptyList())
 
     private val _totalSpeedBytesPerSec = MutableStateFlow(0L)
@@ -63,8 +67,9 @@ class DownloadCoordinator(
     @Volatile
     private var lastTransportType: Int = TRANSPORT_NONE
 
-    private val connectivityManager =
-        context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    private val connectivityManager: ConnectivityManager? = runCatching {
+        context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+    }.getOrNull()
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
@@ -115,13 +120,15 @@ class DownloadCoordinator(
 
     private fun recoverInterruptedDownloads() {
         scope.launch {
-            val interrupted = downloadDao.getInterruptedDownloads()
-            interrupted.forEach { entity ->
-                downloadDao.updateStatus(
-                    id = entity.id,
-                    status = DownloadStatus.PAUSED.wire,
-                    errorMessage = "Paused when app closed — tap Resume to continue"
-                )
+            runCatching {
+                val interrupted = downloadDao.getInterruptedDownloads()
+                interrupted.forEach { entity ->
+                    downloadDao.updateStatus(
+                        id = entity.id,
+                        status = DownloadStatus.PAUSED.wire,
+                        errorMessage = "Paused when app closed — tap Resume to continue"
+                    )
+                }
             }
         }
     }
@@ -131,7 +138,7 @@ class DownloadCoordinator(
             val req = NetworkRequest.Builder()
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                 .build()
-            connectivityManager.registerNetworkCallback(req, networkCallback)
+            connectivityManager?.registerNetworkCallback(req, networkCallback)
         }
     }
 
@@ -678,11 +685,12 @@ class DownloadCoordinator(
 
     fun isOnWifi(): Boolean = currentTransportType() == TRANSPORT_WIFI
 
-    private fun currentTransportType(): Int {
-        val activeNetwork = connectivityManager.activeNetwork ?: return TRANSPORT_NONE
-        val caps = connectivityManager.getNetworkCapabilities(activeNetwork) ?: return TRANSPORT_NONE
-        return transportFromCapabilities(caps)
-    }
+    private fun currentTransportType(): Int = runCatching {
+        val cm = connectivityManager ?: return TRANSPORT_NONE
+        val activeNetwork = cm.activeNetwork ?: return TRANSPORT_NONE
+        val caps = cm.getNetworkCapabilities(activeNetwork) ?: return TRANSPORT_NONE
+        transportFromCapabilities(caps)
+    }.getOrDefault(TRANSPORT_NONE)
 
     private fun transportFromCapabilities(caps: NetworkCapabilities): Int = when {
         caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||

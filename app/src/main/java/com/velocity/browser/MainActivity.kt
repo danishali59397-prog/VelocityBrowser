@@ -32,10 +32,12 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
-        )
+        runCatching {
+            enableEdgeToEdge(
+                statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+                navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
+            )
+        }
 
         val app = application as VelocityApplication
         browserController = BrowserController(
@@ -47,7 +49,6 @@ class MainActivity : FragmentActivity() {
         )
         downloadViewModel = DownloadViewModel(app.downloadCoordinator)
 
-        requestNotificationPermissionIfNeeded()
         handleIncomingIntent(intent)
 
         setContent {
@@ -64,18 +65,25 @@ class MainActivity : FragmentActivity() {
                 )
             }
         }
+
+        window.decorView.post {
+            requestNotificationPermissionIfNeeded()
+        }
     }
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (browserController.fullscreenVideo.value != null) {
+        if (::browserController.isInitialized && browserController.fullscreenVideo.value != null) {
             enterVideoPipMode()
         }
     }
 
     override fun onStop() {
         super.onStop()
-        if (!isInPictureInPictureMode && !browserController.settings.value.backgroundAudioEnabled) {
+        if (::browserController.isInitialized &&
+            !isInPictureInPictureMode &&
+            !browserController.settings.value.backgroundAudioEnabled
+        ) {
             browserController.relockOnBackground()
         }
     }
@@ -83,13 +91,13 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleIncomingIntent(intent)
+        if (::browserController.isInitialized) {
+            handleIncomingIntent(intent)
+        }
     }
 
     fun enterVideoPipMode() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-            packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
-        ) {
+        if (packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
             val params = PictureInPictureParams.Builder()
                 .setAspectRatio(Rational(16, 9))
                 .build()
@@ -113,12 +121,14 @@ class MainActivity : FragmentActivity() {
 
     private fun requestNotificationPermissionIfNeeded() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val granted = ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) {
-                notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            runCatching {
+                val granted = ContextCompat.checkSelfPermission(
+                    this,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED
+                if (!granted && !isFinishing && !isDestroyed) {
+                    notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
             }
         }
     }

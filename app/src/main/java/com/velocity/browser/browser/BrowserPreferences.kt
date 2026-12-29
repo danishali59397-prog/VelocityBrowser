@@ -11,7 +11,10 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.velocity.browser.downloader.DohProvider
 import com.velocity.browser.downloader.DownloadRequest
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
+import androidx.datastore.preferences.core.emptyPreferences
+import java.io.IOException
 
 private val Context.velocityDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "velocity_settings"
@@ -37,7 +40,11 @@ class BrowserPreferences(private val context: Context) {
         val APP_LOCK_PIN_HASH = stringPreferencesKey("app_lock_pin_hash")
     }
 
-    val settingsFlow: Flow<BrowserSettings> = context.velocityDataStore.data.map { prefs ->
+    val settingsFlow: Flow<BrowserSettings> = context.velocityDataStore.data
+        .catch { err ->
+            if (err is IOException) emit(emptyPreferences()) else emit(emptyPreferences())
+        }
+        .map { prefs ->
         BrowserSettings(
             defaultThreadCount = (prefs[Keys.DEFAULT_THREADS] ?: DownloadRequest.DEFAULT_THREAD_COUNT)
                 .coerceIn(DownloadRequest.MIN_THREAD_COUNT, DownloadRequest.MAX_THREAD_COUNT),
