@@ -56,7 +56,7 @@ import androidx.compose.ui.unit.sp
 import com.velocity.browser.browser.ReaderArticle
 import com.velocity.browser.browser.ReaderTheme
 import com.velocity.browser.ui.theme.ElectricCyan
-import com.velocity.browser.ui.theme.OledSurface
+import com.velocity.browser.ui.theme.SurfaceDark
 import com.velocity.browser.ui.theme.TextSecondary
 
 @Composable
@@ -175,7 +175,7 @@ fun ReaderModeOverlay(
             modifier = Modifier.align(Alignment.TopCenter)
         ) {
             Surface(
-                color = OledSurface.copy(alpha = 0.94f),
+                color = SurfaceDark.copy(alpha = 0.94f),
                 tonalElevation = 4.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -225,7 +225,7 @@ fun ReaderModeOverlay(
         ) {
             Surface(
                 shape = RoundedCornerShape(22.dp),
-                color = OledSurface.copy(alpha = 0.96f),
+                color = SurfaceDark.copy(alpha = 0.96f),
                 shadowElevation = 10.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {

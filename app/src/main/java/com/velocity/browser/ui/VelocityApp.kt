@@ -449,9 +449,16 @@ fun VelocityApp(
                     onDelete = { downloadViewModel.delete(it) },
                     onThreadCountChanged = { id, threads -> downloadViewModel.updateThreadCount(id, threads) },
                     onWifiOnlyChanged = { id, wifi -> downloadViewModel.updateWifiOnly(id, wifi) },
-                    onScheduleDownload = { id, delayMs -> downloadViewModel.scheduleDownload(id, delayMs) },
-                    onMoveToVault = { downloadViewModel.moveToVault(it) },
-                    onExportFromVault = { downloadViewModel.exportFromVault(it) },
+                    onScheduleDownload = { id, delayMs ->
+                        val triggerAt = if (delayMs > 0L) System.currentTimeMillis() + delayMs else 0L
+                        downloadViewModel.scheduleDownload(id, triggerAt)
+                    },
+                    onMoveToVault = { id ->
+                        downloads.firstOrNull { it.id == id }?.let { downloadViewModel.moveToVault(it) }
+                    },
+                    onExportFromVault = { id ->
+                        downloads.firstOrNull { it.id == id }?.let { downloadViewModel.exportFromVault(it) }
+                    },
                     onPlayInPlayer = { downloadViewModel.playDownloadInBuiltInPlayer(it) },
                     onRename = { id, name -> downloadViewModel.rename(id, name) },
                     onRefreshLink = { id, url, cookie, referer -> downloadViewModel.refreshExpiredLink(id, url, cookie, referer) },
@@ -543,7 +550,10 @@ fun VelocityApp(
         activePlayerRequest?.let { req ->
             VelocityMediaPlayerOverlay(
                 request = req,
-                initialBackgroundAudio = settings.backgroundAudioEnabled,
+                backgroundAudioEnabled = settings.backgroundAudioEnabled,
+                onToggleBackgroundAudio = {
+                    browserController.setBackgroundAudioEnabled(!settings.backgroundAudioEnabled)
+                },
                 onEnterPip = onEnterPip,
                 onClose = { downloadViewModel.closePlayer() }
             )

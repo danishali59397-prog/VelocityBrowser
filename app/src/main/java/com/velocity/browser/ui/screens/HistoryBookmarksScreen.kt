@@ -188,7 +188,7 @@ fun HistoryBookmarksScreen(
                         items(offlinePages, key = { it.id }) { page ->
                             LibraryRow(
                                 title = page.title,
-                                subtitle = "${DownloadUtils.formatBytes(page.sizeBytes)} • ${page.originalUrl}",
+                                subtitle = "${DownloadUtils.formatBytes(page.sizeBytes)} • ${page.url}",
                                 icon = Icons.Rounded.DownloadDone,
                                 onClick = { onOpenOfflinePage(page) },
                                 onDelete = { onDeleteOfflinePage(page.id) }

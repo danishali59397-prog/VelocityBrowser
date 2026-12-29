@@ -1034,10 +1034,13 @@ class BrowserController(
                     val html = ReaderModeExtractor.buildStandaloneHtml(articleOverride)
                     file.writeText(html)
                     repository.saveOfflinePage(
-                        title = articleOverride.title.ifBlank { tab.title },
-                        originalUrl = tab.url,
-                        filePath = file.absolutePath,
-                        sizeBytes = file.length()
+                        OfflinePageEntity(
+                            title = articleOverride.title.ifBlank { tab.title },
+                            url = tab.url,
+                            filePath = file.absolutePath,
+                            mimeType = "text/html",
+                            sizeBytes = file.length()
+                        )
                     )
                     _messages.tryEmit("Saved offline (Reader HTML)")
                 }.onFailure {
@@ -1053,10 +1056,13 @@ class BrowserController(
                 val f = File(savedPath)
                 viewModelScope.launch(Dispatchers.IO) {
                     repository.saveOfflinePage(
-                        title = tab.title.ifBlank { tab.url },
-                        originalUrl = tab.url,
-                        filePath = f.absolutePath,
-                        sizeBytes = f.length()
+                        OfflinePageEntity(
+                            title = tab.title.ifBlank { tab.url },
+                            url = tab.url,
+                            filePath = f.absolutePath,
+                            mimeType = "multipart/related",
+                            sizeBytes = f.length()
+                        )
                     )
                     _messages.tryEmit("Saved offline (${f.name})")
                 }
