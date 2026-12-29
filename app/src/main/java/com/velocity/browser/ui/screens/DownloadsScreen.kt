@@ -80,6 +80,7 @@ import com.velocity.browser.data.DownloadEntity
 import com.velocity.browser.downloader.ChecksumUiState
 import com.velocity.browser.downloader.DownloadStatus
 import com.velocity.browser.downloader.DownloadUtils
+import com.velocity.browser.downloader.SpeedLimitPreset
 import com.velocity.browser.downloader.SpeedSample
 import com.velocity.browser.ui.components.AddDownloadDialog
 import com.velocity.browser.ui.components.SpeedGraphCanvas
@@ -94,6 +95,14 @@ import com.velocity.browser.ui.theme.SurfaceDark
 import com.velocity.browser.ui.theme.SurfaceElevated
 import com.velocity.browser.ui.theme.TextPrimary
 import com.velocity.browser.ui.theme.TextSecondary
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun DownloadsScreen(
@@ -103,9 +112,13 @@ fun DownloadsScreen(
     activeCount: Int,
     defaultThreads: Int,
     defaultWifiOnly: Boolean,
+    speedLimitBps: Long = 0L,
+    isVaultUnlocked: Boolean = true,
     checksumState: ChecksumUiState?,
     onBack: () -> Unit,
     onAddManualDownload: (url: String, customName: String, threads: Int, wifiOnly: Boolean) -> Unit,
+    onSpeedLimitChanged: (Long) -> Unit = {},
+    onRequestVaultUnlock: () -> Unit = {},
     onPause: (Long) -> Unit,
     onPauseAll: () -> Unit,
     onResume: (Long) -> Unit,
@@ -114,6 +127,10 @@ fun DownloadsScreen(
     onDelete: (Long) -> Unit,
     onThreadCountChanged: (Long, Int) -> Unit,
     onWifiOnlyChanged: (Long, Boolean) -> Unit,
+    onScheduleDownload: (Long, Long) -> Unit = { _, _ -> },
+    onMoveToVault: (Long) -> Unit = {},
+    onExportFromVault: (Long) -> Unit = {},
+    onPlayInPlayer: (DownloadEntity) -> Unit = {},
     onRename: (Long, String) -> Unit,
     onRefreshLink: (Long, String, String?, String?) -> Unit,
     onOpenFile: (DownloadEntity) -> Unit,
@@ -142,13 +159,17 @@ fun DownloadsScreen(
         }
     }
     val completedItems = remember(downloads) {
-        downloads.filter { DownloadStatus.fromWire(it.status) == DownloadStatus.COMPLETED }
+        downloads.filter { DownloadStatus.fromWire(it.status) == DownloadStatus.COMPLETED && !it.isInVault }
+    }
+    val vaultItems = remember(downloads) {
+        downloads.filter { DownloadStatus.fromWire(it.status) == DownloadStatus.COMPLETED && it.isInVault }
     }
 
     val shownItems = when (selectedTab) {
         0 -> activeItems
         1 -> pausedItems
-        else -> completedItems
+        2 -> completedItems
+        else -> vaultItems
     }
 
     Scaffold(
@@ -203,8 +224,36 @@ fun DownloadsScreen(
                 samples = speedHistory,
                 currentSpeedBytesPerSec = totalSpeedBytesPerSec,
                 activeCount = activeCount,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
             )
+
+            // Speed Limiter quick strip
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 14.dp)
+                    .padding(bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Cap:", color = TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                SpeedLimitPreset.entries.forEach { preset ->
+                    val selected = speedLimitBps == preset.bytesPerSec
+                    Text(
+                        text = preset.label,
+                        color = if (selected) OledBlack else TextSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (selected) ElectricCyan else SurfaceDark)
+                            .border(1.dp, if (selected) ElectricCyan else BorderSubtle, RoundedCornerShape(8.dp))
+                            .clickable { onSpeedLimitChanged(preset.bytesPerSec) }
+                            .padding(horizontal = 9.dp, vertical = 4.dp)
+                    )
+                }
+            }
 
             TabRow(
                 selectedTabIndex = selectedTab,
@@ -217,25 +266,52 @@ fun DownloadsScreen(
                     )
                 }
             ) {
-                Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("Active (${activeItems.size})", fontSize = 12.sp) })
-                Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("Paused (${pausedItems.size})", fontSize = 12.sp) })
-                Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("Done (${completedItems.size})", fontSize = 12.sp) })
+                Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("Active (${activeItems.size})", fontSize = 11.sp) })
+                Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("Paused (${pausedItems.size})", fontSize = 11.sp) })
+                Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("Done (${completedItems.size})", fontSize = 11.sp) })
+                Tab(selected = selectedTab == 3, onClick = { selectedTab = 3 }, text = { Text("Vault (${vaultItems.size})", fontSize = 11.sp) })
             }
 
-            if (shownItems.isEmpty()) {
+            if (selectedTab == 3 && !isVaultUnlocked) {
+                Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Icon(Icons.Rounded.Lock, contentDescription = null, tint = ElectricCyan, modifier = Modifier.size(40.dp))
+                        Text("Private Encrypted Vault", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        Text("Hidden with .nomedia • AES-256 encrypted at rest", color = TextSecondary, fontSize = 12.sp)
+                        Button(
+                            onClick = onRequestVaultUnlock,
+                            colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = OledBlack),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(Icons.Rounded.LockOpen, null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Unlock Vault", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            } else if (shownItems.isEmpty()) {
                 Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
                             text = when (selectedTab) {
                                 0 -> "No active downloads"
                                 1 -> "No paused or failed downloads"
-                                else -> "No completed files yet"
+                                2 -> "No completed files yet"
+                                else -> "Vault is empty"
                             },
                             color = TextSecondary,
                             fontSize = 14.sp
                         )
                         Spacer(modifier = Modifier.height(6.dp))
-                        Text("Tap + to paste a direct or .m3u8 link", color = ElectricCyan, fontSize = 12.sp)
+                        Text(
+                            text = if (selectedTab == 3) {
+                                "Tap \"Vault\" on any completed file to encrypt & hide it"
+                            } else {
+                                "Tap + to paste a direct or .m3u8 link"
+                            },
+                            color = ElectricCyan,
+                            fontSize = 12.sp
+                        )
                     }
                 }
             } else {
@@ -253,6 +329,10 @@ fun DownloadsScreen(
                             onDelete = { onDelete(entity.id) },
                             onThreadCountChanged = { onThreadCountChanged(entity.id, it) },
                             onWifiOnlyChanged = { onWifiOnlyChanged(entity.id, it) },
+                            onScheduleDownload = { delayMs -> onScheduleDownload(entity.id, delayMs) },
+                            onMoveToVault = { onMoveToVault(entity.id) },
+                            onExportFromVault = { onExportFromVault(entity.id) },
+                            onPlayInPlayer = { onPlayInPlayer(entity) },
                             onRenameClick = { renameTarget = entity },
                             onRefreshLinkClick = { refreshTarget = entity },
                             onOpen = { onOpenFile(entity) },
@@ -315,6 +395,10 @@ private fun DownloadCard(
     onDelete: () -> Unit,
     onThreadCountChanged: (Int) -> Unit,
     onWifiOnlyChanged: (Boolean) -> Unit,
+    onScheduleDownload: (Long) -> Unit,
+    onMoveToVault: () -> Unit,
+    onExportFromVault: () -> Unit,
+    onPlayInPlayer: () -> Unit,
     onRenameClick: () -> Unit,
     onRefreshLinkClick: () -> Unit,
     onOpen: () -> Unit,
@@ -406,11 +490,16 @@ private fun DownloadCard(
                                     "${DownloadUtils.formatSpeed(entity.speedBytesPerSec)} • ${entity.hlsCompletedSegments}/${entity.hlsTotalSegments} segs"
                                 } else "${DownloadUtils.formatSpeed(entity.speedBytesPerSec)} • ETA $eta"
                             DownloadStatus.PROBING -> "Probing server…"
-                            DownloadStatus.QUEUED -> "Queued"
-                            DownloadStatus.WAITING_WIFI -> "Waiting for Wi-Fi"
+                            DownloadStatus.QUEUED ->
+                                if (entity.scheduledAtMs > System.currentTimeMillis()) {
+                                    val timeStr = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(entity.scheduledAtMs))
+                                    "Scheduled • $timeStr"
+                                } else "Queued"
+                            DownloadStatus.WAITING_WIFI -> "Paused — Mobile Data"
                             DownloadStatus.LINK_EXPIRED -> "Link expired ($pct%)"
                             DownloadStatus.PAUSED -> "Paused ($pct%)"
-                            DownloadStatus.COMPLETED -> "Completed • ${DownloadUtils.formatBytes(entity.downloadedBytes)}"
+                            DownloadStatus.COMPLETED ->
+                                (if (entity.isInVault) "Vault • " else "Completed • ") + DownloadUtils.formatBytes(entity.downloadedBytes)
                             DownloadStatus.FAILED -> "Failed"
                             DownloadStatus.CANCELLED -> "Cancelled"
                         },
@@ -466,7 +555,9 @@ private fun DownloadCard(
 
         Spacer(modifier = Modifier.height(8.dp))
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.End,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -492,7 +583,18 @@ private fun DownloadCard(
                 }
                 DownloadStatus.COMPLETED -> {
                     val isApk = entity.fileName.lowercase().endsWith(".apk")
+                    val isMedia = ext in setOf("mp4", "mkv", "webm", "mov", "avi", "ts", "mp3", "m4a", "flac", "wav", "ogg")
+                    if (isMedia) {
+                        ActionChip("Play", Icons.Rounded.PlayArrow, EmeraldSuccess, onPlayInPlayer)
+                        Spacer(modifier = Modifier.width(6.dp))
+                    }
                     ActionChip(if (isApk) "Install" else "Open", Icons.AutoMirrored.Rounded.OpenInNew, ElectricCyan, onOpen)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    if (entity.isInVault) {
+                        ActionChip("Export", Icons.Rounded.LockOpen, AmberWarning, onExportFromVault)
+                    } else {
+                        ActionChip("Vault", Icons.Rounded.Lock, TextPrimary, onMoveToVault)
+                    }
                     Spacer(modifier = Modifier.width(6.dp))
                     ActionChip("Share", Icons.Rounded.Share, TextPrimary, onShare)
                     Spacer(modifier = Modifier.width(6.dp))
@@ -531,6 +633,22 @@ private fun DownloadCard(
                             onCheckedChange = onWifiOnlyChanged,
                             colors = SwitchDefaults.colors(checkedThumbColor = OledBlack, checkedTrackColor = ElectricCyan)
                         )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.Schedule, null, tint = TextSecondary, modifier = Modifier.size(14.dp))
+                        Text("Schedule:", color = TextSecondary, fontSize = 11.sp)
+                        ActionChip("15m", Icons.Rounded.Schedule, ElectricCyan) { onScheduleDownload(15 * 60_000L) }
+                        ActionChip("1h", Icons.Rounded.Schedule, ElectricCyan) { onScheduleDownload(60 * 60_000L) }
+                        ActionChip("3h", Icons.Rounded.Schedule, ElectricCyan) { onScheduleDownload(3 * 60 * 60_000L) }
+                        if (entity.scheduledAtMs > 0L) {
+                            ActionChip("Clear", Icons.Rounded.Close, AmberWarning) { onScheduleDownload(0L) }
+                        }
                     }
                 }
                 Text(entity.url, color = TextSecondary, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)

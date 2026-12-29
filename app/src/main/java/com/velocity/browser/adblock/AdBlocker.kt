@@ -37,6 +37,7 @@ class AdBlocker(
         DEFAULT_COSMETIC_SELECTORS
     )
     private val allowlistedSites: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val customBlockedDomains: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     val blockedRequestsCount = AtomicLong(0L)
     val blockedPopupsCount = AtomicLong(0L)
@@ -59,6 +60,19 @@ class AdBlocker(
     }
 
     fun getAllowlistedSites(): Set<String> = allowlistedSites.toSet()
+
+    fun setCustomBlockedDomains(domains: Set<String>) {
+        customBlockedDomains.forEach { domainSet.remove(it) }
+        customBlockedDomains.clear()
+        domains.forEach { raw ->
+            normalizeHost(raw)?.takeIf { isValidDomain(it) }?.let {
+                customBlockedDomains.add(it)
+                domainSet.add(it)
+            }
+        }
+    }
+
+    fun getCustomBlockedDomains(): Set<String> = customBlockedDomains.toSet()
 
     fun setSiteAllowlisted(siteHost: String?, allowlisted: Boolean) {
         val normalized = normalizeHost(siteHost) ?: return

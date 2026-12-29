@@ -113,6 +113,9 @@ class WebViewManager(
     var forceDarkEnabled: Boolean = true
 
     @Volatile
+    var sitePrefs: Map<String, PerSitePreference> = emptyMap()
+
+    @Volatile
     var liteModeEnabled: Boolean = false
 
     @Volatile
@@ -125,12 +128,30 @@ class WebViewManager(
         WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
     }
 
+    fun effectiveForceDarkForUrl(url: String?): Boolean {
+        val host = AdBlocker.extractHost(url)
+        return if (host != null) {
+            sitePrefs[host]?.forceDarkMode ?: forceDarkEnabled
+        } else {
+            forceDarkEnabled
+        }
+    }
+
+    fun effectiveDesktopForTab(tab: BrowserTab): Boolean {
+        val host = AdBlocker.extractHost(tab.url)
+        return if (host != null) {
+            sitePrefs[host]?.desktopMode ?: tab.isDesktopMode
+        } else {
+            tab.isDesktopMode
+        }
+    }
+
     fun getOrCreateContainer(tab: BrowserTab): SwipeRefreshLayout {
         markTabHot(tab.id)
         containers[tab.id]?.let { existing ->
             webViews[tab.id]?.let { wv ->
-                applyForceDark(wv, forceDarkEnabled)
-                applyDesktopMode(wv, tab.isDesktopMode)
+                applyForceDark(wv, effectiveForceDarkForUrl(tab.url))
+                applyDesktopMode(wv, effectiveDesktopForTab(tab))
                 applyLiteMode(wv, liteModeEnabled)
                 wv.keepAudioAliveInBackground = backgroundAudioEnabled
             }
@@ -228,6 +249,17 @@ class WebViewManager(
 
     fun loadUrl(tabId: String, url: String) {
         val wv = webViews[tabId] ?: return
+        if (url.startsWith("file://")) {
+            val offlineRoot = File(context.filesDir, "offline_pages").canonicalPath
+            val requested = runCatching { File(android.net.Uri.parse(url).path.orEmpty()).canonicalPath }.getOrNull()
+            if (requested != null && requested.startsWith(offlineRoot)) {
+                wv.settings.allowFileAccess = true
+                lastPageUrls[tabId] = url
+                wv.loadUrl(url)
+            }
+            return
+        }
+        wv.settings.allowFileAccess = false
         val previousUrl = lastPageUrls[tabId]
         val sanitized = sanitizeIfNeeded(tabId, url)
         val normalized = normalizeForHttpsOnly(sanitized)
@@ -270,7 +302,58 @@ class WebViewManager(
 
     fun updateForceDarkAll(enabled: Boolean) {
         forceDarkEnabled = enabled
-        webViews.values.forEach { applyForceDark(it, enabled) }
+        webViews.forEach { (tabId, wv) ->
+            val effective = effectiveForceDarkForUrl(lastPageUrls[tabId] ?: wv.url)
+            applyForceDark(wv, effective)
+            wv.evaluateJavascript(SmartOledDarkCss.buildInjectScript(effective), null)
+        }
+    }
+
+    fun updateSitePrefs(prefs: Map<String, PerSitePreference>) {
+        sitePrefs = prefs
+    }
+
+    fun applyForceDarkForTab(tabId: String, enabled: Boolean) {
+        val wv = webViews[tabId] ?: return
+        applyForceDark(wv, enabled)
+        wv.evaluateJavascript(SmartOledDarkCss.buildInjectScript(enabled), null)
+    }
+
+    fun extractReaderArticle(tabId: String, onResult: (ReaderArticle?) -> Unit) {
+        val wv = webViews[tabId] ?: run {
+            onResult(null)
+            return
+        }
+        wv.evaluateJavascript(ReaderModeExtractor.EXTRACTION_JS) { raw ->
+            onResult(ReaderModeExtractor.parseEvaluateJsResult(raw))
+        }
+    }
+
+    fun savePageOffline(
+        tabId: String,
+        targetPath: String,
+        onComplete: (savedPath: String?) -> Unit
+    ) {
+        val wv = webViews[tabId] ?: run {
+            onComplete(null)
+            return
+        }
+        runCatching {
+            wv.saveWebArchive(targetPath, false) { savedFilePath ->
+                if (!savedFilePath.isNullOrBlank() && File(savedFilePath).exists()) {
+                    onComplete(savedFilePath)
+                } else {
+                    onComplete(null)
+                }
+            }
+        }.onFailure {
+            onComplete(null)
+        }
+    }
+
+    fun rescanPageLinks(tabId: String) {
+        val wv = webViews[tabId] ?: return
+        injectMediaSnifferScript(wv)
     }
 
     fun updateLiteModeAll(enabled: Boolean) {
@@ -484,10 +567,10 @@ class WebViewManager(
             allowContentAccess = true
             @Suppress("DEPRECATION")
             saveFormData = !tab.isIncognito && !ghostPrivacyEnabled
-            userAgentString = if (tab.isDesktopMode) DESKTOP_USER_AGENT else MOBILE_USER_AGENT
+            userAgentString = if (effectiveDesktopForTab(tab)) DESKTOP_USER_AGENT else MOBILE_USER_AGENT
         }
 
-        applyForceDark(webView, forceDarkEnabled)
+        applyForceDark(webView, effectiveForceDarkForUrl(tab.url))
         applyGhostSettings(webView, tab.isIncognito)
         installDocumentStartShield(tab.id, webView)
 
@@ -654,6 +737,10 @@ class WebViewManager(
                 injectMediaSnifferScript(view)
                 adBlocker.buildCosmeticHideScript(safeUrl)?.let { cssJs ->
                     view?.evaluateJavascript(cssJs, null)
+                }
+                if (safeUrl.startsWith("http")) {
+                    val effectiveDark = effectiveForceDarkForUrl(safeUrl)
+                    view?.evaluateJavascript(SmartOledDarkCss.buildInjectScript(effectiveDark), null)
                 }
             }
         }

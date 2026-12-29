@@ -39,6 +39,8 @@ data class DownloadEntity(
     val hlsTotalSegments: Int = 0,
     val hlsCompletedSegments: Int = 0,
     val needsLinkRefresh: Boolean = false,
+    val isInVault: Boolean = false,
+    val scheduledAtMs: Long = 0L,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
     val completedAt: Long? = null
@@ -110,4 +112,19 @@ data class TabEntity(
     val isActive: Boolean = false,
     val orderIndex: Int = 0,
     val lastActiveAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "offline_pages",
+    indices = [Index(value = ["savedAt"])]
+)
+data class OfflinePageEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0,
+    val title: String,
+    val url: String,
+    val filePath: String,
+    val mimeType: String = "multipart/related",
+    val sizeBytes: Long = 0L,
+    val savedAt: Long = System.currentTimeMillis()
 )

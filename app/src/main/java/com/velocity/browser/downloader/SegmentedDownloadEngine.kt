@@ -41,7 +41,8 @@ class SegmentedDownloadEngine(
     private val minWorkStealBytes: Long = DEFAULT_MIN_STEAL_SIZE,
     private val maxRetriesPerChunk: Int = 5,
     private val stallTimeoutMs: Long = 12_000L,
-    private val persistIntervalMs: Long = 750L
+    private val persistIntervalMs: Long = 750L,
+    private val speedLimiter: SpeedLimiter? = null
 ) {
     constructor(
         client: OkHttpClient,
@@ -51,7 +52,8 @@ class SegmentedDownloadEngine(
         minWorkStealBytes: Long = DEFAULT_MIN_STEAL_SIZE,
         maxRetriesPerChunk: Int = 5,
         stallTimeoutMs: Long = 12_000L,
-        persistIntervalMs: Long = 750L
+        persistIntervalMs: Long = 750L,
+        speedLimiter: SpeedLimiter? = null
     ) : this(
         clientProvider = { client },
         probeClientProvider = { probeClient },
@@ -60,7 +62,8 @@ class SegmentedDownloadEngine(
         minWorkStealBytes = minWorkStealBytes,
         maxRetriesPerChunk = maxRetriesPerChunk,
         stallTimeoutMs = stallTimeoutMs,
-        persistIntervalMs = persistIntervalMs
+        persistIntervalMs = persistIntervalMs,
+        speedLimiter = speedLimiter
     )
 
     /**
@@ -639,6 +642,7 @@ class SegmentedDownloadEngine(
                         writePos = offset
                         totalDownloaded.addAndGet(toWrite.toLong())
                         lastProgressByChunk[chunk.index] = System.currentTimeMillis()
+                        speedLimiter?.throttleBlocking(toWrite)
                     }
                     channel.force(false)
                 }
@@ -716,6 +720,7 @@ class SegmentedDownloadEngine(
                                     if (read > 0) {
                                         out.write(buffer, 0, read)
                                         totalDownloaded.addAndGet(read.toLong())
+                                        speedLimiter?.throttleBlocking(read)
                                     }
                                 }
                                 out.flush()

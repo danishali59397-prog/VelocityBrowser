@@ -9,8 +9,11 @@ import androidx.lifecycle.viewModelScope
 import com.velocity.browser.BuildConfig
 import com.velocity.browser.adblock.AdBlocker
 import com.velocity.browser.adblock.DetectedMedia
+import com.velocity.browser.adblock.MediaSniffer
 import com.velocity.browser.data.BookmarkEntity
 import com.velocity.browser.data.HistoryEntity
+import com.velocity.browser.data.OfflinePageEntity
+import java.io.File
 import com.velocity.browser.downloader.DohProvider
 import com.velocity.browser.downloader.DownloadCoordinator
 import com.velocity.browser.downloader.DownloadRequest
@@ -83,6 +86,20 @@ class BrowserController(
     val history: StateFlow<List<HistoryEntity>> = repository.history
         .catch { emit(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val offlinePages: StateFlow<List<OfflinePageEntity>> = repository.offlinePages
+        .catch { emit(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    private val _readerArticle = MutableStateFlow<ReaderArticle?>(null)
+    val readerArticle: StateFlow<ReaderArticle?> = _readerArticle.asStateFlow()
+
+    private val _isExtractingReader = MutableStateFlow(false)
+    val isExtractingReader: StateFlow<Boolean> = _isExtractingReader.asStateFlow()
+
+    private val _clipboardCandidate = MutableStateFlow<DetectedMedia?>(null)
+    val clipboardCandidate: StateFlow<DetectedMedia?> = _clipboardCandidate.asStateFlow()
+    private var lastClipboardSeenUrl: String? = null
 
     private val initialTab = BrowserTab()
     private val _tabs = MutableStateFlow(listOf(initialTab))
@@ -186,6 +203,10 @@ class BrowserController(
                 if (s.allowlistedSites.isNotEmpty() || adBlocker.getAllowlistedSites().isNotEmpty()) {
                     adBlocker.setAllowlistedSites(s.allowlistedSites)
                 }
+                if (s.customBlockedDomains.isNotEmpty() || adBlocker.getCustomBlockedDomains().isNotEmpty()) {
+                    adBlocker.setCustomBlockedDomains(s.customBlockedDomains)
+                }
+                webViewManager.updateSitePrefs(s.sitePrefs)
                 webViewManager.httpsOnlyMode = s.httpsOnlyMode
                 webViewManager.defaultThreadCount = s.defaultThreadCount
                 webViewManager.updateGhostPrivacyAll(
@@ -882,6 +903,279 @@ class BrowserController(
         val hash = pin?.takeIf { it.length >= 4 }?.let { SecurityLockManager.hashPin(it) }
         preferences.setAppLock(enabled, hash)
         if (!enabled) _isSessionUnlocked.value = true
+    }
+
+    // Final Flagship Features: Speed Limiter, Clipboard Catcher, Toolbar Position, Per-Site Prefs
+    fun setDownloadSpeedLimitBps(bps: Long) = viewModelScope.launch {
+        preferences.setDownloadSpeedLimitBps(bps)
+    }
+
+    fun setClipboardCatcherEnabled(enabled: Boolean) = viewModelScope.launch {
+        preferences.setClipboardCatcherEnabled(enabled)
+        if (!enabled) _clipboardCandidate.value = null
+    }
+
+    fun setToolbarAtBottom(atBottom: Boolean) = viewModelScope.launch {
+        preferences.setToolbarAtBottom(atBottom)
+    }
+
+    fun checkClipboardForMedia(rawText: String?) {
+        if (!settings.value.clipboardCatcherEnabled) return
+        val candidate = rawText?.trim()?.takeIf { it.startsWith("http://") || it.startsWith("https://") } ?: return
+        if (candidate == lastClipboardSeenUrl) return
+        val detected = MediaSniffer.inspectUrl(candidate, referer = null, adBlocker = adBlocker) ?: return
+        lastClipboardSeenUrl = candidate
+        _clipboardCandidate.value = detected
+    }
+
+    fun dismissClipboardCandidate() {
+        _clipboardCandidate.value = null
+    }
+
+    fun downloadClipboardCandidate() {
+        val candidate = _clipboardCandidate.value ?: return
+        _clipboardCandidate.value = null
+        downloadDetectedMedia(candidate)
+    }
+
+    fun isCurrentSiteForceDarkEnabled(): Boolean =
+        webViewManager.effectiveForceDarkForUrl(activeTab().url)
+
+    fun isCurrentSiteDesktopEnabled(): Boolean =
+        webViewManager.effectiveDesktopForTab(activeTab())
+
+    fun togglePerSiteForceDark() {
+        val tab = activeTab()
+        val host = AdBlocker.extractHost(tab.url) ?: run {
+            setForceDarkWebPages(!settings.value.forceDarkWebPages)
+            return
+        }
+        val current = webViewManager.effectiveForceDarkForUrl(tab.url)
+        val next = !current
+        val updated = settings.value.sitePrefs.toMutableMap()
+        val existing = updated[host] ?: PerSitePreference()
+        updated[host] = existing.copy(forceDarkMode = next)
+        webViewManager.updateSitePrefs(updated)
+        webViewManager.applyForceDarkForTab(tab.id, next)
+        viewModelScope.launch { preferences.setSitePrefs(updated) }
+        _messages.tryEmit(if (next) "Smart OLED Dark ON for $host" else "Smart OLED Dark OFF for $host")
+    }
+
+    fun togglePerSiteDesktopMode() {
+        val tab = activeTab()
+        val host = AdBlocker.extractHost(tab.url) ?: run {
+            toggleDesktopModeForActiveTab()
+            return
+        }
+        val current = webViewManager.effectiveDesktopForTab(tab)
+        val next = !current
+        val updated = settings.value.sitePrefs.toMutableMap()
+        val existing = updated[host] ?: PerSitePreference()
+        updated[host] = existing.copy(desktopMode = next)
+        webViewManager.updateSitePrefs(updated)
+        updateTab(tab.id) { it.copy(isDesktopMode = next) }
+        webViewManager.setDesktopMode(tab.id, next, reload = !tab.isHomePage)
+        viewModelScope.launch { preferences.setSitePrefs(updated) }
+        _messages.tryEmit(if (next) "Desktop saved for $host" else "Mobile saved for $host")
+        persistSessionAsync()
+    }
+
+    fun rescanActivePageForBatchLinks() {
+        val tab = activeTab()
+        if (tab.isHomePage) {
+            _messages.tryEmit("Open a webpage first to scan links")
+            return
+        }
+        webViewManager.rescanPageLinks(tab.id)
+        _messages.tryEmit("Scanning page for media & documents…")
+    }
+
+    // Reader Mode + Offline Save
+    fun openReaderMode() {
+        val tab = activeTab()
+        if (tab.isHomePage) {
+            _messages.tryEmit("Open an article first to use Reader Mode")
+            return
+        }
+        _isExtractingReader.value = true
+        webViewManager.extractReaderArticle(tab.id) { article ->
+            _isExtractingReader.value = false
+            if (article != null && article.blocks.isNotEmpty()) {
+                _readerArticle.value = article
+            } else {
+                _messages.tryEmit("No readable article found on this page")
+            }
+        }
+    }
+
+    fun closeReaderMode() {
+        _readerArticle.value = null
+    }
+
+    fun setReaderPrefs(themeId: String, fontSizeSp: Int) {
+        viewModelScope.launch {
+            preferences.setReaderPrefs(themeId, fontSizeSp)
+        }
+    }
+
+    fun saveCurrentPageOffline(articleOverride: ReaderArticle? = _readerArticle.value) {
+        val tab = activeTab()
+        if (tab.isHomePage) {
+            _messages.tryEmit("Open a webpage first to save offline")
+            return
+        }
+        val offlineDir = File(appContext.filesDir, "offline_pages").apply { mkdirs() }
+        val safeTitle = tab.title.replace(Regex("[^a-zA-Z0-9._-]+"), "_").take(40).ifBlank { "page" }
+        val timestamp = System.currentTimeMillis()
+        if (articleOverride != null) {
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching {
+                    val file = File(offlineDir, "${safeTitle}_$timestamp.html")
+                    val html = ReaderModeExtractor.buildStandaloneHtml(articleOverride)
+                    file.writeText(html)
+                    repository.saveOfflinePage(
+                        title = articleOverride.title.ifBlank { tab.title },
+                        originalUrl = tab.url,
+                        filePath = file.absolutePath,
+                        sizeBytes = file.length()
+                    )
+                    _messages.tryEmit("Saved offline (Reader HTML)")
+                }.onFailure {
+                    _messages.tryEmit("Failed to save offline page")
+                }
+            }
+            return
+        }
+
+        val mhtFile = File(offlineDir, "${safeTitle}_$timestamp.mht")
+        webViewManager.savePageOffline(tab.id, mhtFile.absolutePath) { savedPath ->
+            if (savedPath != null) {
+                val f = File(savedPath)
+                viewModelScope.launch(Dispatchers.IO) {
+                    repository.saveOfflinePage(
+                        title = tab.title.ifBlank { tab.url },
+                        originalUrl = tab.url,
+                        filePath = f.absolutePath,
+                        sizeBytes = f.length()
+                    )
+                    _messages.tryEmit("Saved offline (${f.name})")
+                }
+            } else {
+                // Fallback to standalone Reader HTML
+                webViewManager.extractReaderArticle(tab.id) { extracted ->
+                    if (extracted != null) {
+                        saveCurrentPageOffline(extracted)
+                    } else {
+                        _messages.tryEmit("Could not save this page offline")
+                    }
+                }
+            }
+        }
+    }
+
+    fun openOfflinePage(page: OfflinePageEntity) {
+        val file = File(page.filePath)
+        if (!file.exists()) {
+            _messages.tryEmit("Offline file missing — removed from list")
+            deleteOfflinePage(page.id)
+            return
+        }
+        val fileUrl = android.net.Uri.fromFile(file).toString()
+        val tab = BrowserTab(
+            url = fileUrl,
+            title = "[Offline] ${page.title}",
+            isSecure = true
+        )
+        _tabs.update { it + tab }
+        _activeTabId.value = tab.id
+        _currentScreen.value = AppScreen.BROWSER
+        persistSessionAsync()
+    }
+
+    fun deleteOfflinePage(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                offlinePages.value.firstOrNull { it.id == id }?.let { File(it.filePath).delete() }
+                repository.deleteOfflinePage(id)
+            }
+        }
+    }
+
+    // Speed Dial pins
+    fun addSpeedDialPin(title: String, rawUrl: String) {
+        val cleanUrl = resolveInputToUrl(rawUrl, settings.value.searchEngine, httpsOnly = true)
+        if (cleanUrl.isBlank()) return
+        val label = title.trim().ifBlank { AdBlocker.extractHost(cleanUrl) ?: cleanUrl }
+        val shortCode = label.take(2).uppercase()
+        val updated = settings.value.speedDialPins.filterNot { it.url == cleanUrl } +
+            SpeedDialItem(title = label, url = cleanUrl, shortCode = shortCode, accentHex = 0xFF00E5FF)
+        viewModelScope.launch { preferences.setSpeedDialPins(updated) }
+        _messages.tryEmit("Pinned $label to Speed Dial")
+    }
+
+    fun removeSpeedDialPin(url: String) {
+        val updated = settings.value.speedDialPins.filterNot { it.url == url }
+        viewModelScope.launch { preferences.setSpeedDialPins(updated) }
+    }
+
+    fun resetSpeedDialPins() {
+        viewModelScope.launch { preferences.setSpeedDialPins(SpeedDialItem.DEFAULT_ITEMS) }
+    }
+
+    // Local Offline JSON Backup (Bookmarks, Speed Dial Pins, Custom Ad-block Lists, Site Prefs & Settings)
+    suspend fun exportBackupJson(): String {
+        val allBookmarks = repository.getAllBookmarksOnce()
+        return LocalBackupManager.exportJson(
+            bookmarks = allBookmarks,
+            speedDialPins = settings.value.speedDialPins,
+            allowlistedSites = adBlocker.getAllowlistedSites(),
+            customBlockedDomains = adBlocker.getCustomBlockedDomains(),
+            sitePrefs = settings.value.sitePrefs,
+            settings = settings.value
+        )
+    }
+
+    fun importBackupJson(rawJson: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            LocalBackupManager.importJson(rawJson)
+                .onSuccess { imported ->
+                    imported.bookmarks.forEach { (title, url) ->
+                        runCatching { repository.insertBookmark(title, url) }
+                    }
+                    adBlocker.setAllowlistedSites(imported.allowlistedSites)
+                    adBlocker.setCustomBlockedDomains(imported.customBlockedDomains)
+                    webViewManager.updateSitePrefs(imported.sitePrefs)
+                    preferences.applyRestoredSettings(
+                        allowlistedSites = imported.allowlistedSites,
+                        customBlockedDomains = imported.customBlockedDomains,
+                        speedDialPins = imported.speedDialPins,
+                        sitePrefs = imported.sitePrefs,
+                        settingsJson = imported.settingsJson
+                    )
+                    _messages.tryEmit(
+                        "Backup restored (${imported.bookmarks.size} bookmarks, ${imported.speedDialPins.size} pins)"
+                    )
+                }
+                .onFailure { err ->
+                    _messages.tryEmit(err.message ?: "Invalid backup JSON file")
+                }
+        }
+    }
+
+    // Custom ad-block domain management
+    fun addCustomBlockedDomain(rawDomain: String) {
+        val clean = AdBlocker.extractHost(rawDomain) ?: rawDomain.trim().lowercase()
+        if (clean.isBlank() || !clean.contains('.')) return
+        val updated = adBlocker.getCustomBlockedDomains().toMutableSet().apply { add(clean) }
+        adBlocker.setCustomBlockedDomains(updated)
+        viewModelScope.launch { preferences.setCustomBlockedDomains(updated) }
+        _messages.tryEmit("Blocked domain added: $clean")
+    }
+
+    fun removeCustomBlockedDomain(domain: String) {
+        val updated = adBlocker.getCustomBlockedDomains().toMutableSet().apply { remove(domain) }
+        adBlocker.setCustomBlockedDomains(updated)
+        viewModelScope.launch { preferences.setCustomBlockedDomains(updated) }
     }
 
     // WebViewCallbacks

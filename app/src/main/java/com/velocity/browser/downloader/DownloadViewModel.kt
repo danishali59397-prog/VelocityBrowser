@@ -1,9 +1,12 @@
 package com.velocity.browser.downloader
 
+import android.net.Uri
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.velocity.browser.data.DownloadEntity
+import com.velocity.browser.media.PlayerLaunchRequest
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -11,6 +14,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Immutable
 data class ChecksumUiState(
@@ -32,12 +36,23 @@ class DownloadViewModel(
     val speedHistory: StateFlow<List<SpeedSample>> = coordinator.speedHistory
     val activeCount: StateFlow<Int> = coordinator.activeCount
     val duplicatePrompt: StateFlow<DuplicateDownloadCandidate?> = coordinator.duplicatePrompt
+    val mobileDataPrompt: StateFlow<MobileDataPromptState?> = coordinator.mobileDataPrompt
 
-    private val _events = MutableSharedFlow<String>(extraBufferCapacity = 10)
+    private val _events = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val events: SharedFlow<String> = _events.asSharedFlow()
 
     private val _checksumState = MutableStateFlow<ChecksumUiState?>(null)
     val checksumState: StateFlow<ChecksumUiState?> = _checksumState.asStateFlow()
+
+    private val _activePlayerRequest = MutableStateFlow<PlayerLaunchRequest?>(null)
+    val activePlayerRequest: StateFlow<PlayerLaunchRequest?> = _activePlayerRequest.asStateFlow()
+
+    private val _isVaultUnlocked = MutableStateFlow(false)
+    val isVaultUnlocked: StateFlow<Boolean> = _isVaultUnlocked.asStateFlow()
+
+    fun setVaultUnlocked(unlocked: Boolean) {
+        _isVaultUnlocked.value = unlocked
+    }
 
     fun enqueueManual(
         url: String,
@@ -86,6 +101,18 @@ class DownloadViewModel(
         }
     }
 
+    fun confirmMobileDataOverride() {
+        coordinator.confirmMobileDataOverride()
+        _events.tryEmit("Downloading on Mobile Data")
+    }
+
+    fun deferMobileDataToWifi() {
+        coordinator.deferPromptToWifi()
+        _events.tryEmit("Paused — will resume automatically on Wi-Fi")
+    }
+
+    fun dismissMobileDataPrompt() = coordinator.dismissMobileDataPrompt()
+
     fun resolveDuplicateResumeOrOpen(candidate: DuplicateDownloadCandidate) {
         coordinator.dismissDuplicatePrompt()
         val existing = downloads.value.firstOrNull { it.id == candidate.existingId } ?: return
@@ -128,18 +155,98 @@ class DownloadViewModel(
     fun delete(id: Long, removeFile: Boolean = true) = coordinator.delete(id, removeFile)
     fun updateThreadCount(id: Long, threads: Int) = coordinator.updateThreadCount(id, threads)
     fun updateWifiOnly(id: Long, wifiOnly: Boolean) = coordinator.updateWifiOnly(id, wifiOnly)
+    fun scheduleDownload(id: Long, triggerAtMs: Long) {
+        coordinator.scheduleDownload(id, triggerAtMs)
+        _events.tryEmit(if (triggerAtMs > 0L) "Download scheduled" else "Schedule cleared")
+    }
     fun rename(id: Long, newName: String) {
         coordinator.rename(id, newName)
         _events.tryEmit("Renamed to $newName")
     }
 
+    fun moveToVault(entity: DownloadEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            coordinator.moveToVault(entity.id)
+                .onSuccess { _events.tryEmit("Encrypted & moved to Private Vault") }
+                .onFailure { _events.tryEmit(it.message ?: "Failed to move to Vault") }
+        }
+    }
+
+    fun exportFromVault(entity: DownloadEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            coordinator.exportFromVault(entity.id)
+                .onSuccess { _events.tryEmit("Exported to Downloads/VelocityBrowser/") }
+                .onFailure { _events.tryEmit(it.message ?: "Failed to export from Vault") }
+        }
+    }
+
+    fun playDownloadInBuiltInPlayer(entity: DownloadEntity) {
+        if (entity.isInVault) {
+            _events.tryEmit("Decrypting from Vault…")
+            viewModelScope.launch(Dispatchers.IO) {
+                coordinator.vaultManager.decryptForPlayback(entity)
+                    .onSuccess { tempFile ->
+                        _activePlayerRequest.value = PlayerLaunchRequest(
+                            uri = Uri.fromFile(tempFile),
+                            title = entity.fileName,
+                            isHls = entity.isHls,
+                            tempCleanupPath = tempFile.absolutePath
+                        )
+                    }
+                    .onFailure { _events.tryEmit(it.message ?: "Unable to decrypt Vault media") }
+            }
+        } else {
+            val uri = coordinator.exporter.resolveUri(entity)
+            if (uri == null) {
+                _events.tryEmit("Media file is no longer available")
+                return
+            }
+            _activePlayerRequest.value = PlayerLaunchRequest(
+                uri = uri,
+                title = entity.fileName,
+                isHls = entity.isHls
+            )
+        }
+    }
+
+    fun playStreamUrl(url: String, title: String, headers: Map<String, String> = emptyMap(), isHls: Boolean = false) {
+        _activePlayerRequest.value = PlayerLaunchRequest(
+            uri = Uri.parse(url),
+            title = title,
+            headers = headers,
+            isHls = isHls
+        )
+    }
+
+    fun closePlayer() {
+        _activePlayerRequest.value = null
+    }
+
     fun openFile(entity: DownloadEntity) {
+        if (entity.isInVault) {
+            val ext = DownloadUtils.extractFileExtension(entity.fileName)
+            if (ext in MEDIA_EXTS || entity.isHls) {
+                playDownloadInBuiltInPlayer(entity)
+            } else {
+                _events.tryEmit("Export from Vault first to open externally")
+            }
+            return
+        }
+        val ext = DownloadUtils.extractFileExtension(entity.fileName)
+        if (ext in MEDIA_EXTS || entity.isHls) {
+            playDownloadInBuiltInPlayer(entity)
+            return
+        }
         coordinator.exporter.openFile(entity).onFailure {
             _events.tryEmit(it.message ?: "Unable to open file")
         }
     }
 
     fun shareFile(entity: DownloadEntity) {
+        if (entity.isInVault) {
+            _events.tryEmit("Export from Vault before sharing")
+            return
+        }
         coordinator.exporter.shareFile(entity).onFailure {
             _events.tryEmit(it.message ?: "Unable to share file")
         }
@@ -169,21 +276,25 @@ class DownloadViewModel(
             error = null
         )
         viewModelScope.launch {
-            coordinator.verifySha256(downloadId, expectedHash)
-                .onSuccess { (actual, matches) ->
-                    _checksumState.value = _checksumState.value?.copy(
-                        isComputing = false,
-                        actualHash = actual,
-                        matches = matches,
-                        error = null
-                    )
-                }
-                .onFailure { err ->
-                    _checksumState.value = _checksumState.value?.copy(
-                        isComputing = false,
-                        error = err.message ?: "Checksum calculation failed"
-                    )
-                }
+            withContext(Dispatchers.IO) {
+                coordinator.verifySha256(downloadId, expectedHash)
+            }.onSuccess { (actual, matches) ->
+                _checksumState.value = _checksumState.value?.copy(
+                    isComputing = false,
+                    actualHash = actual,
+                    matches = matches,
+                    error = null
+                )
+            }.onFailure { err ->
+                _checksumState.value = _checksumState.value?.copy(
+                    isComputing = false,
+                    error = err.message ?: "Checksum calculation failed"
+                )
+            }
         }
+    }
+
+    companion object {
+        private val MEDIA_EXTS = setOf("mp4", "mkv", "webm", "mov", "avi", "ts", "m3u8", "mp3", "m4a", "flac", "wav", "ogg")
     }
 }

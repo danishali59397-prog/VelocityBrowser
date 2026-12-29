@@ -40,13 +40,16 @@ class DownloadCoordinator(
     private val downloadDao: DownloadDao,
     private val preferences: BrowserPreferences,
     val exporter: DownloadStorageExporter,
-    private val engine: SegmentedDownloadEngine = SegmentedDownloadEngine(),
+    val vaultManager: PrivateVaultManager = PrivateVaultManager(context),
+    private val speedLimiter: SpeedLimiter = SpeedLimiter(),
+    private val engine: SegmentedDownloadEngine = SegmentedDownloadEngine(speedLimiter = speedLimiter),
     private val hlsDownloader: HlsDownloader = HlsDownloader()
 ) {
     private val exceptionHandler = CoroutineExceptionHandler { _, _ -> /* Guard background IO coroutines from crashing process */ }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + exceptionHandler)
     private val activeJobs = ConcurrentHashMap<Long, Job>()
     private val liveSpeeds = ConcurrentHashMap<Long, Long>()
+    private val mobileDataOverrides = ConcurrentHashMap.newKeySet<Long>()
 
     val allDownloads: StateFlow<List<DownloadEntity>> = downloadDao.observeAllDownloads()
         .catch { emit(emptyList()) }
@@ -64,6 +67,12 @@ class DownloadCoordinator(
     private val _duplicatePrompt = MutableStateFlow<DuplicateDownloadCandidate?>(null)
     val duplicatePrompt: StateFlow<DuplicateDownloadCandidate?> = _duplicatePrompt.asStateFlow()
 
+    private val _mobileDataPrompt = MutableStateFlow<MobileDataPromptState?>(null)
+    val mobileDataPrompt: StateFlow<MobileDataPromptState?> = _mobileDataPrompt.asStateFlow()
+
+    @Volatile
+    private var currentSpeedLimitBps: Long = 0L
+
     @Volatile
     private var lastTransportType: Int = TRANSPORT_NONE
 
@@ -75,46 +84,81 @@ class DownloadCoordinator(
         override fun onAvailable(network: Network) {
             scope.launch {
                 val newTransport = currentTransportType()
-                if (lastTransportType != TRANSPORT_NONE && lastTransportType != newTransport && activeJobs.isNotEmpty()) {
-                    // Network switched (e.g., Wi-Fi <-> Mobile): gracefully recycle active sockets so chunks resume cleanly
-                    restartActiveForNetworkSwitch()
-                } else {
-                    dispatchQueuedDownloads()
-                }
-                lastTransportType = newTransport
+                handleTransportTransition(newTransport)
             }
         }
 
         override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
             scope.launch {
                 val newTransport = transportFromCapabilities(capabilities)
-                if (lastTransportType != TRANSPORT_NONE && lastTransportType != newTransport && activeJobs.isNotEmpty()) {
-                    restartActiveForNetworkSwitch()
-                } else if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
-                    dispatchQueuedDownloads()
-                }
-                lastTransportType = newTransport
+                handleTransportTransition(newTransport)
             }
         }
 
         override fun onLost(network: Network) {
             scope.launch {
-                if (currentTransportType() == TRANSPORT_NONE) {
+                val remaining = currentTransportType()
+                if (remaining == TRANSPORT_NONE) {
                     lastTransportType = TRANSPORT_NONE
+                } else if (remaining == TRANSPORT_CELLULAR) {
+                    handleTransportTransition(TRANSPORT_CELLULAR)
                 }
             }
         }
     }
 
     init {
+        speedLimiter.setLimitProvider { currentSpeedLimitBps }
         lastTransportType = currentTransportType()
         recoverInterruptedDownloads()
         registerNetworkWatcher()
         startSpeedSampler()
+        scope.launch {
+            preferences.settingsFlow.collect { s ->
+                currentSpeedLimitBps = s.downloadSpeedLimitBps.coerceAtLeast(0L)
+            }
+        }
         // Resume any previously queued items on launch (crash-proof session recovery)
         scope.launch {
             delay(600L)
             dispatchQueuedDownloads()
+        }
+    }
+
+    private suspend fun handleTransportTransition(newTransport: Int) {
+        val switchedToCellular = newTransport == TRANSPORT_CELLULAR && lastTransportType != TRANSPORT_CELLULAR
+        val switchedToWifi = newTransport == TRANSPORT_WIFI && lastTransportType != TRANSPORT_WIFI
+        if (switchedToCellular) {
+            pauseActiveForMobileData()
+        } else if (lastTransportType != TRANSPORT_NONE && lastTransportType != newTransport && activeJobs.isNotEmpty()) {
+            restartActiveForNetworkSwitch()
+        } else if (switchedToWifi || newTransport == TRANSPORT_WIFI) {
+            dispatchQueuedDownloads()
+        }
+        lastTransportType = newTransport
+    }
+
+    private suspend fun pauseActiveForMobileData() {
+        val settings = preferences.settingsFlow.first()
+        val ids = activeJobs.keys.toList()
+        var pausedAny = false
+        for (id in ids) {
+            val entity = downloadDao.getDownloadById(id) ?: continue
+            val protectedByWifiOnly = (settings.wifiOnlyDownloads || entity.wifiOnly) &&
+                !mobileDataOverrides.contains(id)
+            if (protectedByWifiOnly) {
+                activeJobs.remove(id)?.cancel()
+                liveSpeeds.remove(id)
+                downloadDao.updateStatus(
+                    id = id,
+                    status = DownloadStatus.WAITING_WIFI.wire,
+                    errorMessage = PAUSED_MOBILE_DATA_MSG
+                )
+                pausedAny = true
+            }
+        }
+        if (pausedAny) {
+            refreshServiceState()
         }
     }
 
@@ -143,14 +187,17 @@ class DownloadCoordinator(
     }
 
     private suspend fun restartActiveForNetworkSwitch() {
+        val settings = preferences.settingsFlow.first()
         val onWifi = isOnWifi()
         val ids = activeJobs.keys.toList()
         ids.forEach { id ->
             val entity = downloadDao.getDownloadById(id) ?: return@forEach
             activeJobs.remove(id)?.cancel()
             liveSpeeds.remove(id)
-            if (entity.wifiOnly && !onWifi) {
-                downloadDao.updateStatus(id, DownloadStatus.WAITING_WIFI.wire, errorMessage = "Switched to mobile data — waiting for Wi-Fi")
+            val mustWaitWifi = (entity.wifiOnly || settings.wifiOnlyDownloads) &&
+                !onWifi && !mobileDataOverrides.contains(id)
+            if (mustWaitWifi) {
+                downloadDao.updateStatus(id, DownloadStatus.WAITING_WIFI.wire, errorMessage = PAUSED_MOBILE_DATA_MSG)
             } else {
                 downloadDao.updateStatus(id, DownloadStatus.QUEUED.wire, errorMessage = null)
             }
@@ -161,8 +208,10 @@ class DownloadCoordinator(
 
     private fun startSpeedSampler() {
         scope.launch {
+            var tick = 0
             while (isActive) {
                 delay(1000L)
+                tick++
                 val sum = liveSpeeds.values.sum()
                 _totalSpeedBytesPerSec.value = sum
                 _activeCount.value = activeJobs.size
@@ -170,6 +219,26 @@ class DownloadCoordinator(
                     val sample = SpeedSample(System.currentTimeMillis(), sum)
                     _speedHistory.value = (_speedHistory.value + sample).takeLast(MAX_SPEED_SAMPLES)
                 }
+                if (tick % 5 == 0) {
+                    checkDueScheduledDownloads()
+                }
+            }
+        }
+    }
+
+    private suspend fun checkDueScheduledDownloads() {
+        runCatching {
+            val due = downloadDao.getDueScheduledDownloads(System.currentTimeMillis())
+            if (due.isNotEmpty()) {
+                due.forEach { entity ->
+                    downloadDao.updateSchedule(
+                        id = entity.id,
+                        scheduledAtMs = 0L,
+                        status = DownloadStatus.QUEUED.wire,
+                        errorMessage = null
+                    )
+                }
+                dispatchQueuedDownloads()
             }
         }
     }
@@ -188,8 +257,8 @@ class DownloadCoordinator(
     }
 
     /**
-     * Checks deduplication guard first unless [forceDuplicate] is true.
-     * Returns inserted download ID, or `null` if blocked awaiting user dialog choice.
+     * Checks deduplication guard and Smart Mobile Data Auto-Pause prompt unless overridden.
+     * Returns inserted download ID, or `null` if awaiting user dialog choice.
      */
     suspend fun enqueue(request: DownloadRequest, forceDuplicate: Boolean = false): Long? {
         if (!forceDuplicate) {
@@ -237,26 +306,88 @@ class DownloadCoordinator(
             else -> DownloadUtils.guessMimeType(initialFileName)
         }
         val wifiOnly = request.wifiOnly || settings.wifiOnlyDownloads
+        val onMobileData = isOnCellular()
 
+        // Smart Mobile Data prompt: let user override per download without turning off global Wi-Fi Only protection
+        if (wifiOnly && onMobileData && !request.allowMobileDataOverride) {
+            _mobileDataPrompt.value = MobileDataPromptState.NewDownload(request, initialFileName)
+            return null
+        }
+
+        val shouldWaitWifi = wifiOnly && !isOnWifi() && !request.allowMobileDataOverride
         val entity = DownloadEntity(
             url = request.url.trim(),
             fileName = initialFileName,
             mimeType = resolvedMime,
             totalBytes = request.contentLengthHint,
             downloadedBytes = 0L,
-            status = if (wifiOnly && !isOnWifi()) {
-                DownloadStatus.WAITING_WIFI.wire
-            } else {
-                DownloadStatus.QUEUED.wire
-            },
+            status = if (shouldWaitWifi) DownloadStatus.WAITING_WIFI.wire else DownloadStatus.QUEUED.wire,
+            errorMessage = if (shouldWaitWifi) PAUSED_MOBILE_DATA_MSG else null,
             threadCount = effectiveThreads,
             headersJson = DownloadUtils.encodeHeadersJson(request.headers),
-            wifiOnly = wifiOnly,
+            wifiOnly = wifiOnly && !request.allowMobileDataOverride,
             isHls = request.isHls
         )
         val id = downloadDao.insertDownload(entity)
+        if (request.allowMobileDataOverride) {
+            mobileDataOverrides.add(id)
+        }
         dispatchQueuedDownloads()
         return id
+    }
+
+    fun dismissMobileDataPrompt() {
+        _mobileDataPrompt.value = null
+    }
+
+    fun confirmMobileDataOverride() {
+        val prompt = _mobileDataPrompt.value ?: return
+        _mobileDataPrompt.value = null
+        scope.launch {
+            when (prompt) {
+                is MobileDataPromptState.ResumeExisting -> {
+                    mobileDataOverrides.add(prompt.downloadId)
+                    downloadDao.updateStatus(prompt.downloadId, DownloadStatus.QUEUED.wire, errorMessage = null, needsLinkRefresh = false)
+                    dispatchQueuedDownloads()
+                }
+                is MobileDataPromptState.NewDownload -> {
+                    runCatching {
+                        enqueue(prompt.request.copy(allowMobileDataOverride = true), forceDuplicate = true)
+                    }
+                }
+            }
+        }
+    }
+
+    fun deferPromptToWifi() {
+        val prompt = _mobileDataPrompt.value ?: return
+        _mobileDataPrompt.value = null
+        scope.launch {
+            when (prompt) {
+                is MobileDataPromptState.ResumeExisting -> {
+                    mobileDataOverrides.remove(prompt.downloadId)
+                    downloadDao.updateStatus(prompt.downloadId, DownloadStatus.WAITING_WIFI.wire, errorMessage = PAUSED_MOBILE_DATA_MSG)
+                }
+                is MobileDataPromptState.NewDownload -> {
+                    val req = prompt.request
+                    val fileName = prompt.fileName
+                    val entity = DownloadEntity(
+                        url = req.url.trim(),
+                        fileName = fileName,
+                        mimeType = req.mimeType?.takeIf { it.isNotBlank() } ?: DownloadUtils.guessMimeType(fileName),
+                        totalBytes = req.contentLengthHint,
+                        downloadedBytes = 0L,
+                        status = DownloadStatus.WAITING_WIFI.wire,
+                        errorMessage = PAUSED_MOBILE_DATA_MSG,
+                        threadCount = req.threadCount.coerceIn(1, 16),
+                        headersJson = DownloadUtils.encodeHeadersJson(req.headers),
+                        wifiOnly = true,
+                        isHls = req.isHls
+                    )
+                    downloadDao.insertDownload(entity)
+                }
+            }
+        }
     }
 
     fun dismissDuplicatePrompt() {
@@ -317,36 +448,93 @@ class DownloadCoordinator(
         }
     }
 
-    fun resume(id: Long) {
+    fun resume(id: Long, allowMobileDataOverride: Boolean = false) {
         scope.launch {
             val entity = downloadDao.getDownloadById(id) ?: return@launch
             if (entity.status == DownloadStatus.COMPLETED.wire) return@launch
-            val status = if (entity.wifiOnly && !isOnWifi()) {
-                DownloadStatus.WAITING_WIFI.wire
-            } else {
-                DownloadStatus.QUEUED.wire
+            val settings = preferences.settingsFlow.first()
+            val protectedByWifiOnly = entity.wifiOnly || settings.wifiOnlyDownloads
+            val overridden = allowMobileDataOverride || mobileDataOverrides.contains(id)
+
+            if (protectedByWifiOnly && isOnCellular() && !overridden) {
+                _mobileDataPrompt.value = MobileDataPromptState.ResumeExisting(id, entity.fileName)
+                return@launch
             }
-            downloadDao.updateStatus(id, status, errorMessage = null, needsLinkRefresh = false)
+            if (allowMobileDataOverride) mobileDataOverrides.add(id)
+
+            val shouldWait = protectedByWifiOnly && !isOnWifi() && !overridden
+            downloadDao.updateSchedule(
+                id = id,
+                scheduledAtMs = 0L,
+                status = if (shouldWait) DownloadStatus.WAITING_WIFI.wire else DownloadStatus.QUEUED.wire,
+                errorMessage = if (shouldWait) PAUSED_MOBILE_DATA_MSG else null
+            )
             dispatchQueuedDownloads()
         }
     }
 
     fun resumeAll() {
         scope.launch {
+            val settings = preferences.settingsFlow.first()
+            val onWifi = isOnWifi()
             allDownloads.value
                 .filter {
                     val s = DownloadStatus.fromWire(it.status)
                     s.isResumable && s != DownloadStatus.LINK_EXPIRED
                 }
                 .forEach { entity ->
-                    val status = if (entity.wifiOnly && !isOnWifi()) {
-                        DownloadStatus.WAITING_WIFI.wire
-                    } else {
-                        DownloadStatus.QUEUED.wire
-                    }
-                    downloadDao.updateStatus(entity.id, status, errorMessage = null)
+                    val shouldWait = (entity.wifiOnly || settings.wifiOnlyDownloads) &&
+                        !onWifi && !mobileDataOverrides.contains(entity.id)
+                    downloadDao.updateStatus(
+                        entity.id,
+                        if (shouldWait) DownloadStatus.WAITING_WIFI.wire else DownloadStatus.QUEUED.wire,
+                        errorMessage = if (shouldWait) PAUSED_MOBILE_DATA_MSG else null
+                    )
                 }
             dispatchQueuedDownloads()
+        }
+    }
+
+    fun scheduleDownload(id: Long, triggerAtMs: Long) {
+        scope.launch {
+            if (triggerAtMs <= 0L) {
+                downloadDao.updateSchedule(id, 0L, DownloadStatus.PAUSED.wire, errorMessage = null)
+            } else {
+                activeJobs.remove(id)?.cancel()
+                liveSpeeds.remove(id)
+                downloadDao.updateSchedule(id, triggerAtMs, DownloadStatus.PAUSED.wire, errorMessage = "Scheduled")
+            }
+            refreshServiceState()
+        }
+    }
+
+    suspend fun moveToVault(id: Long): Result<Unit> {
+        val entity = downloadDao.getDownloadById(id)
+            ?: return Result.failure(IllegalArgumentException("Download not found"))
+        if (entity.status != DownloadStatus.COMPLETED.wire) {
+            return Result.failure(IllegalStateException("Only completed files can move to Vault"))
+        }
+        return vaultManager.moveToVault(entity, exporter).map { vaultPath ->
+            downloadDao.updateVaultLocation(
+                id = id,
+                isInVault = true,
+                exportedUri = null,
+                localExportPath = vaultPath
+            )
+        }
+    }
+
+    suspend fun exportFromVault(id: Long): Result<Unit> {
+        val entity = downloadDao.getDownloadById(id)
+            ?: return Result.failure(IllegalArgumentException("Download not found"))
+        if (!entity.isInVault) return Result.success(Unit)
+        return vaultManager.exportFromVaultToDownloads(entity, exporter).map { exported ->
+            downloadDao.updateVaultLocation(
+                id = id,
+                isInVault = false,
+                exportedUri = exported.uriString,
+                localExportPath = exported.localPath
+            )
         }
     }
 
@@ -354,6 +542,7 @@ class DownloadCoordinator(
         scope.launch {
             activeJobs.remove(id)?.cancel()
             liveSpeeds.remove(id)
+            mobileDataOverrides.remove(id)
             val entity = downloadDao.getDownloadById(id)
             downloadDao.updateStatus(id, DownloadStatus.CANCELLED.wire)
             if (deleteFiles && entity != null) {
@@ -382,6 +571,7 @@ class DownloadCoordinator(
         scope.launch {
             activeJobs.remove(id)?.cancel()
             liveSpeeds.remove(id)
+            mobileDataOverrides.remove(id)
             val entity = downloadDao.getDownloadById(id)
             if (removeFile && entity != null) {
                 exporter.deleteFileArtifacts(entity)
@@ -406,15 +596,16 @@ class DownloadCoordinator(
     fun updateWifiOnly(id: Long, wifiOnly: Boolean) {
         scope.launch {
             downloadDao.updateWifiOnly(id, wifiOnly)
+            if (wifiOnly) mobileDataOverrides.remove(id) else mobileDataOverrides.add(id)
             if (wifiOnly && !isOnWifi() && activeJobs.containsKey(id)) {
                 activeJobs.remove(id)?.cancel()
                 liveSpeeds.remove(id)
-                downloadDao.updateStatus(id, DownloadStatus.WAITING_WIFI.wire)
+                downloadDao.updateStatus(id, DownloadStatus.WAITING_WIFI.wire, errorMessage = PAUSED_MOBILE_DATA_MSG)
                 refreshServiceState()
             } else if (!wifiOnly) {
                 val entity = downloadDao.getDownloadById(id)
                 if (entity?.status == DownloadStatus.WAITING_WIFI.wire) {
-                    downloadDao.updateStatus(id, DownloadStatus.QUEUED.wire)
+                    downloadDao.updateStatus(id, DownloadStatus.QUEUED.wire, errorMessage = null)
                     dispatchQueuedDownloads()
                 }
             }
@@ -449,15 +640,16 @@ class DownloadCoordinator(
             if (onWifi) {
                 allDownloads.value
                     .filter { it.status == DownloadStatus.WAITING_WIFI.wire }
-                    .forEach { downloadDao.updateStatus(it.id, DownloadStatus.QUEUED.wire) }
+                    .forEach { downloadDao.updateStatus(it.id, DownloadStatus.QUEUED.wire, errorMessage = null) }
             }
 
             val queued = downloadDao.getQueuedDownloads()
             for (entity in queued) {
                 if (activeJobs.size >= maxConcurrent) break
                 if (activeJobs.containsKey(entity.id)) continue
-                if (entity.wifiOnly && !onWifi) {
-                    downloadDao.updateStatus(entity.id, DownloadStatus.WAITING_WIFI.wire)
+                val overridden = mobileDataOverrides.contains(entity.id)
+                if ((entity.wifiOnly || settings.wifiOnlyDownloads) && !onWifi && !overridden) {
+                    downloadDao.updateStatus(entity.id, DownloadStatus.WAITING_WIFI.wire, errorMessage = PAUSED_MOBILE_DATA_MSG)
                     continue
                 }
                 startDownloadJob(entity)
@@ -685,6 +877,8 @@ class DownloadCoordinator(
 
     fun isOnWifi(): Boolean = currentTransportType() == TRANSPORT_WIFI
 
+    fun isOnCellular(): Boolean = currentTransportType() == TRANSPORT_CELLULAR
+
     private fun currentTransportType(): Int = runCatching {
         val cm = connectivityManager ?: return TRANSPORT_NONE
         val activeNetwork = cm.activeNetwork ?: return TRANSPORT_NONE
@@ -702,6 +896,7 @@ class DownloadCoordinator(
     fun activeDownloadIds(): Set<Long> = activeJobs.keys.toSet()
 
     companion object {
+        const val PAUSED_MOBILE_DATA_MSG = "Paused — Mobile Data"
         private const val MAX_SPEED_SAMPLES = 60
         private const val TRANSPORT_NONE = 0
         private const val TRANSPORT_WIFI = 1

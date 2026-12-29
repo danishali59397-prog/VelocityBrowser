@@ -82,6 +82,11 @@ fun SettingsScreen(
     onDefaultThreadsChanged: (Int) -> Unit,
     onMaxConcurrentChanged: (Int) -> Unit,
     onWifiOnlyChanged: (Boolean) -> Unit,
+    onSpeedLimitChanged: (Long) -> Unit = {},
+    onClipboardCatcherChanged: (Boolean) -> Unit = {},
+    onToolbarAtBottomChanged: (Boolean) -> Unit = {},
+    onExportBackup: () -> Unit = {},
+    onImportBackup: () -> Unit = {},
     onUpdateApiUrlChanged: (String) -> Unit,
     onCheckForUpdate: () -> Unit,
     onSetAppLock: (enabled: Boolean, newPin: String?) -> Unit,
@@ -197,11 +202,43 @@ fun SettingsScreen(
                     }
 
                     Spacer(modifier = Modifier.height(8.dp))
+                    Text("Download Speed Limiter", color = TextPrimary, fontSize = 14.sp)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        com.velocity.browser.downloader.SpeedLimitPreset.entries.forEach { preset ->
+                            val selected = settings.downloadSpeedLimitBps == preset.bytesPerSec
+                            Text(
+                                text = preset.label.replace("Unlimited", "Max"),
+                                color = if (selected) ElectricCyan else TextSecondary,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(if (selected) CyanGlow else SurfaceElevated)
+                                    .border(1.dp, if (selected) ElectricCyan else BorderSubtle, RoundedCornerShape(9.dp))
+                                    .clickable { onSpeedLimitChanged(preset.bytesPerSec) }
+                                    .padding(vertical = 8.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
                     SettingToggleRow(
-                        title = "Wi-Fi Only Downloads",
-                        subtitle = "Pause downloads automatically on mobile data",
+                        title = "Auto-Pause on Mobile Data (Wi-Fi Only)",
+                        subtitle = "Instantly pauses active downloads on cellular; tap Resume for a per-file override",
                         checked = settings.wifiOnlyDownloads,
                         onCheckedChange = onWifiOnlyChanged
+                    )
+                    SettingToggleRow(
+                        title = "Smart Clipboard Catcher",
+                        subtitle = "Shows a subtle pill when returning with a media/file link copied",
+                        checked = settings.clipboardCatcherEnabled,
+                        onCheckedChange = onClipboardCatcherChanged
                     )
                 }
             }
@@ -353,8 +390,14 @@ fun SettingsScreen(
                         onCheckedChange = onBackgroundAudioChanged
                     )
                     SettingToggleRow(
-                        title = "Force Dark Web Pages",
-                        subtitle = "Apply algorithmic darkening to bright sites",
+                        title = "Bottom Address Bar",
+                        subtitle = "Keep navigation & URL bar at the bottom for one-handed reach",
+                        checked = settings.toolbarAtBottom,
+                        onCheckedChange = onToolbarAtBottomChanged
+                    )
+                    SettingToggleRow(
+                        title = "Smart Force OLED Dark",
+                        subtitle = "Lightweight CSS dark theme without inverting images or videos",
                         checked = settings.forceDarkWebPages,
                         onCheckedChange = onForceDarkChanged
                     )
@@ -364,6 +407,31 @@ fun SettingsScreen(
                         checked = settings.desktopModeDefault,
                         onCheckedChange = onDesktopDefaultChanged
                     )
+                }
+            }
+
+            item {
+                SectionCard(title = "Local Offline Backup (JSON)") {
+                    Text(
+                        text = "Export or restore bookmarks, speed-dial pins, custom ad-block allow/block lists, per-site preferences, and settings to a single offline JSON file.",
+                        color = TextSecondary,
+                        fontSize = 11.sp
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = onExportBackup,
+                            colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = OledBlack),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Export JSON", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                        Button(
+                            onClick = onImportBackup,
+                            colors = ButtonDefaults.buttonColors(containerColor = SurfaceElevated, contentColor = TextPrimary),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Import JSON", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+                    }
                 }
             }
 

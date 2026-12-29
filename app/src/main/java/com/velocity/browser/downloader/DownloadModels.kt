@@ -80,12 +80,31 @@ data class DownloadRequest(
     val headers: Map<String, String> = emptyMap(),
     val threadCount: Int = DEFAULT_THREAD_COUNT,
     val wifiOnly: Boolean = false,
-    val isHls: Boolean = false
+    val isHls: Boolean = false,
+    val allowMobileDataOverride: Boolean = false
 ) {
     companion object {
         const val MIN_THREAD_COUNT = 1
         const val MAX_THREAD_COUNT = 16
         const val DEFAULT_THREAD_COUNT = 8
+    }
+}
+
+sealed interface MobileDataPromptState {
+    data class ResumeExisting(val downloadId: Long, val fileName: String) : MobileDataPromptState
+    data class NewDownload(val request: DownloadRequest, val fileName: String) : MobileDataPromptState
+}
+
+enum class SpeedLimitPreset(val bytesPerSec: Long, val label: String) {
+    UNLIMITED(0L, "Unlimited"),
+    KB_500(500L * 1024L, "500 KB/s"),
+    MB_1(1024L * 1024L, "1 MB/s"),
+    MB_2(2L * 1024L * 1024L, "2 MB/s"),
+    MB_5(5L * 1024L * 1024L, "5 MB/s");
+
+    companion object {
+        fun fromBytesPerSec(bps: Long): SpeedLimitPreset =
+            entries.firstOrNull { it.bytesPerSec == bps } ?: UNLIMITED
     }
 }
 

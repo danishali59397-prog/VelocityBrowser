@@ -13,9 +13,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         DownloadChunkEntity::class,
         BookmarkEntity::class,
         HistoryEntity::class,
-        TabEntity::class
+        TabEntity::class,
+        OfflinePageEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = true
 )
 abstract class VelocityDatabase : RoomDatabase() {
@@ -23,6 +24,7 @@ abstract class VelocityDatabase : RoomDatabase() {
     abstract fun bookmarkDao(): BookmarkDao
     abstract fun historyDao(): HistoryDao
     abstract fun tabDao(): TabDao
+    abstract fun offlinePageDao(): OfflinePageDao
 
     companion object {
         @Volatile
@@ -53,13 +55,34 @@ abstract class VelocityDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE downloads ADD COLUMN isInVault INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE downloads ADD COLUMN scheduledAtMs INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `offline_pages` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `url` TEXT NOT NULL,
+                        `filePath` TEXT NOT NULL,
+                        `mimeType` TEXT NOT NULL,
+                        `sizeBytes` INTEGER NOT NULL,
+                        `savedAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_offline_pages_savedAt` ON `offline_pages` (`savedAt`)")
+            }
+        }
+
         fun getInstance(context: Context): VelocityDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
                     context.applicationContext,
                     VelocityDatabase::class.java,
                     "velocity_browser.db"
-                ).addMigrations(MIGRATION_1_2)
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .fallbackToDestructiveMigrationOnDowngrade()
                     .build()
                     .also { instance = it }

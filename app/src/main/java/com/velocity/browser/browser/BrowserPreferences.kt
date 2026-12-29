@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -32,10 +33,14 @@ class BrowserPreferences(private val context: Context) {
         val DEFAULT_THREADS = intPreferencesKey("default_threads")
         val MAX_CONCURRENT = intPreferencesKey("max_concurrent_downloads")
         val WIFI_ONLY = booleanPreferencesKey("wifi_only_downloads")
+        val SPEED_LIMIT_BPS = longPreferencesKey("download_speed_limit_bps")
+        val CLIPBOARD_CATCHER = booleanPreferencesKey("clipboard_catcher_enabled")
+        val TOOLBAR_AT_BOTTOM = booleanPreferencesKey("toolbar_at_bottom")
         val ADBLOCK = booleanPreferencesKey("adblock_enabled")
         val POPUP_BLOCKER = booleanPreferencesKey("popup_blocker_enabled")
         val COSMETIC_FILTER = booleanPreferencesKey("cosmetic_filtering_enabled")
         val ALLOWLISTED_SITES = stringSetPreferencesKey("allowlisted_sites")
+        val CUSTOM_BLOCKED_DOMAINS = stringSetPreferencesKey("custom_blocked_domains")
         val FILTER_LIST_URL = stringPreferencesKey("filter_list_url")
         val HTTPS_ONLY = booleanPreferencesKey("https_only_mode")
         val GHOST_PRIVACY = booleanPreferencesKey("ghost_privacy_enabled")
@@ -49,6 +54,10 @@ class BrowserPreferences(private val context: Context) {
         val DESKTOP_DEFAULT = booleanPreferencesKey("desktop_mode_default")
         val LITE_MODE = booleanPreferencesKey("lite_mode_enabled")
         val BG_AUDIO = booleanPreferencesKey("background_audio_enabled")
+        val READER_THEME = stringPreferencesKey("reader_theme_id")
+        val READER_FONT_SIZE = intPreferencesKey("reader_font_size_sp")
+        val SPEED_DIAL_JSON = stringPreferencesKey("speed_dial_pins_json")
+        val SITE_PREFS_JSON = stringPreferencesKey("per_site_prefs_json")
         val DOH_PROVIDER = stringPreferencesKey("doh_provider")
         val PRIVACY_MODE = stringPreferencesKey("privacy_mode")
         val PRIVACY_PROFILE = stringPreferencesKey("privacy_profile")
@@ -73,11 +82,15 @@ class BrowserPreferences(private val context: Context) {
                 defaultThreadCount = (prefs[Keys.DEFAULT_THREADS] ?: DownloadRequest.DEFAULT_THREAD_COUNT)
                     .coerceIn(DownloadRequest.MIN_THREAD_COUNT, DownloadRequest.MAX_THREAD_COUNT),
                 maxConcurrentDownloads = (prefs[Keys.MAX_CONCURRENT] ?: 3).coerceIn(1, 6),
-                wifiOnlyDownloads = prefs[Keys.WIFI_ONLY] ?: false,
+                wifiOnlyDownloads = prefs[Keys.WIFI_ONLY] ?: true,
+                downloadSpeedLimitBps = (prefs[Keys.SPEED_LIMIT_BPS] ?: 0L).coerceAtLeast(0L),
+                clipboardCatcherEnabled = prefs[Keys.CLIPBOARD_CATCHER] ?: true,
+                toolbarAtBottom = prefs[Keys.TOOLBAR_AT_BOTTOM] ?: true,
                 adBlockEnabled = prefs[Keys.ADBLOCK] ?: true,
                 popupBlockerEnabled = prefs[Keys.POPUP_BLOCKER] ?: true,
                 cosmeticFilteringEnabled = prefs[Keys.COSMETIC_FILTER] ?: true,
                 allowlistedSites = prefs[Keys.ALLOWLISTED_SITES] ?: emptySet(),
+                customBlockedDomains = prefs[Keys.CUSTOM_BLOCKED_DOMAINS] ?: emptySet(),
                 filterListUrl = prefs[Keys.FILTER_LIST_URL]?.takeIf { it.isNotBlank() }
                     ?: AdBlocker.DEFAULT_EASYLIST_URL,
                 httpsOnlyMode = prefs[Keys.HTTPS_ONLY] ?: true,
@@ -92,6 +105,10 @@ class BrowserPreferences(private val context: Context) {
                 desktopModeDefault = prefs[Keys.DESKTOP_DEFAULT] ?: false,
                 liteModeEnabled = prefs[Keys.LITE_MODE] ?: false,
                 backgroundAudioEnabled = prefs[Keys.BG_AUDIO] ?: false,
+                readerThemeId = prefs[Keys.READER_THEME] ?: ReaderTheme.OLED.id,
+                readerFontSizeSp = (prefs[Keys.READER_FONT_SIZE] ?: 16).coerceIn(13, 28),
+                speedDialPins = LocalBackupManager.parseSpeedDial(prefs[Keys.SPEED_DIAL_JSON]),
+                sitePrefs = LocalBackupManager.parseSitePrefs(prefs[Keys.SITE_PREFS_JSON]),
                 dohProvider = DohProvider.fromId(prefs[Keys.DOH_PROVIDER]),
                 privacyMode = PrivacyMode.fromId(prefs[Keys.PRIVACY_MODE]),
                 privacyProfile = PrivacyServerProfile.fromId(prefs[Keys.PRIVACY_PROFILE]),
@@ -124,6 +141,18 @@ class BrowserPreferences(private val context: Context) {
         context.velocityDataStore.edit { it[Keys.WIFI_ONLY] = enabled }
     }
 
+    suspend fun setDownloadSpeedLimitBps(bps: Long) {
+        context.velocityDataStore.edit { it[Keys.SPEED_LIMIT_BPS] = bps.coerceAtLeast(0L) }
+    }
+
+    suspend fun setClipboardCatcherEnabled(enabled: Boolean) {
+        context.velocityDataStore.edit { it[Keys.CLIPBOARD_CATCHER] = enabled }
+    }
+
+    suspend fun setToolbarAtBottom(atBottom: Boolean) {
+        context.velocityDataStore.edit { it[Keys.TOOLBAR_AT_BOTTOM] = atBottom }
+    }
+
     suspend fun setAdBlockEnabled(enabled: Boolean) {
         context.velocityDataStore.edit { it[Keys.ADBLOCK] = enabled }
     }
@@ -138,6 +167,10 @@ class BrowserPreferences(private val context: Context) {
 
     suspend fun setAllowlistedSites(sites: Set<String>) {
         context.velocityDataStore.edit { it[Keys.ALLOWLISTED_SITES] = sites }
+    }
+
+    suspend fun setCustomBlockedDomains(domains: Set<String>) {
+        context.velocityDataStore.edit { it[Keys.CUSTOM_BLOCKED_DOMAINS] = domains }
     }
 
     suspend fun setFilterListUrl(url: String) {
@@ -192,6 +225,21 @@ class BrowserPreferences(private val context: Context) {
         context.velocityDataStore.edit { it[Keys.BG_AUDIO] = enabled }
     }
 
+    suspend fun setReaderPrefs(themeId: String, fontSizeSp: Int) {
+        context.velocityDataStore.edit {
+            it[Keys.READER_THEME] = themeId
+            it[Keys.READER_FONT_SIZE] = fontSizeSp.coerceIn(13, 28)
+        }
+    }
+
+    suspend fun setSpeedDialPins(items: List<SpeedDialItem>) {
+        context.velocityDataStore.edit { it[Keys.SPEED_DIAL_JSON] = LocalBackupManager.serializeSpeedDial(items) }
+    }
+
+    suspend fun setSitePrefs(prefs: Map<String, PerSitePreference>) {
+        context.velocityDataStore.edit { it[Keys.SITE_PREFS_JSON] = LocalBackupManager.serializeSitePrefs(prefs) }
+    }
+
     suspend fun setDohProvider(provider: DohProvider) {
         context.velocityDataStore.edit { it[Keys.DOH_PROVIDER] = provider.id }
     }
@@ -231,6 +279,42 @@ class BrowserPreferences(private val context: Context) {
         context.velocityDataStore.edit {
             it[Keys.APP_LOCK_ENABLED] = enabled
             if (pinHash != null) it[Keys.APP_LOCK_PIN_HASH] = pinHash
+        }
+    }
+
+    suspend fun applyRestoredSettings(s: BrowserSettings, allowlist: Set<String>, customBlocked: Set<String>, pins: List<SpeedDialItem>, sitePrefs: Map<String, PerSitePreference>) {
+        context.velocityDataStore.edit {
+            it[Keys.DEFAULT_THREADS] = s.defaultThreadCount
+            it[Keys.MAX_CONCURRENT] = s.maxConcurrentDownloads
+            it[Keys.WIFI_ONLY] = s.wifiOnlyDownloads
+            it[Keys.SPEED_LIMIT_BPS] = s.downloadSpeedLimitBps
+            it[Keys.CLIPBOARD_CATCHER] = s.clipboardCatcherEnabled
+            it[Keys.TOOLBAR_AT_BOTTOM] = s.toolbarAtBottom
+            it[Keys.ADBLOCK] = s.adBlockEnabled
+            it[Keys.POPUP_BLOCKER] = s.popupBlockerEnabled
+            it[Keys.COSMETIC_FILTER] = s.cosmeticFilteringEnabled
+            it[Keys.ALLOWLISTED_SITES] = allowlist
+            it[Keys.CUSTOM_BLOCKED_DOMAINS] = customBlocked
+            it[Keys.FILTER_LIST_URL] = s.filterListUrl
+            it[Keys.HTTPS_ONLY] = s.httpsOnlyMode
+            it[Keys.GHOST_PRIVACY] = s.ghostPrivacyEnabled
+            it[Keys.ANTI_FINGERPRINT] = s.antiFingerprintEnabled
+            it[Keys.WEBRTC_BLOCK] = s.webrtcBlockEnabled
+            it[Keys.STRIP_TRACKING_PARAMS] = s.stripTrackingParamsEnabled
+            it[Keys.SCREEN_STEALTH] = s.screenStealthEnabled
+            it[Keys.AUTO_WIPE_ON_EXIT] = s.autoWipeOnExit
+            it[Keys.NETWORK_SUGGESTIONS] = s.networkSuggestionsEnabled
+            it[Keys.FORCE_DARK] = s.forceDarkWebPages
+            it[Keys.DESKTOP_DEFAULT] = s.desktopModeDefault
+            it[Keys.LITE_MODE] = s.liteModeEnabled
+            it[Keys.BG_AUDIO] = s.backgroundAudioEnabled
+            it[Keys.DOH_PROVIDER] = s.dohProvider.id
+            it[Keys.PRIVACY_MODE] = s.privacyMode.id
+            it[Keys.PRIVACY_PROFILE] = s.privacyProfile.id
+            it[Keys.SEARCH_ENGINE] = s.searchEngine.id
+            it[Keys.UPDATE_API_URL] = s.updateApiUrl
+            it[Keys.SPEED_DIAL_JSON] = LocalBackupManager.serializeSpeedDial(pins)
+            it[Keys.SITE_PREFS_JSON] = LocalBackupManager.serializeSitePrefs(sitePrefs)
         }
     }
 }

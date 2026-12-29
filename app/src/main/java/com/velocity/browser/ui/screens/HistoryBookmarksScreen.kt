@@ -23,6 +23,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -39,12 +40,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.velocity.browser.data.BookmarkEntity
 import com.velocity.browser.data.HistoryEntity
+import com.velocity.browser.data.OfflinePageEntity
+import com.velocity.browser.downloader.DownloadUtils
 import com.velocity.browser.ui.theme.BorderSubtle
 import com.velocity.browser.ui.theme.CrimsonError
 import com.velocity.browser.ui.theme.ElectricCyan
@@ -57,10 +61,13 @@ import com.velocity.browser.ui.theme.TextSecondary
 fun HistoryBookmarksScreen(
     bookmarks: List<BookmarkEntity>,
     history: List<HistoryEntity>,
+    offlinePages: List<OfflinePageEntity> = emptyList(),
     onBack: () -> Unit,
     onOpenUrl: (String) -> Unit,
+    onOpenOfflinePage: (OfflinePageEntity) -> Unit = {},
     onDeleteBookmark: (Long) -> Unit,
     onDeleteHistory: (Long) -> Unit,
+    onDeleteOfflinePage: (Long) -> Unit = {},
     onClearHistory: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -109,54 +116,84 @@ fun HistoryBookmarksScreen(
             Tab(
                 selected = selectedTab == 0,
                 onClick = { selectedTab = 0 },
-                text = { Text("Bookmarks (${bookmarks.size})") }
+                text = { Text("Saved (${bookmarks.size})", fontSize = 12.sp) }
             )
             Tab(
                 selected = selectedTab == 1,
                 onClick = { selectedTab = 1 },
-                text = { Text("History (${history.size})") }
+                text = { Text("History (${history.size})", fontSize = 12.sp) }
+            )
+            Tab(
+                selected = selectedTab == 2,
+                onClick = { selectedTab = 2 },
+                text = { Text("Offline (${offlinePages.size})", fontSize = 12.sp) }
             )
         }
 
-        if (selectedTab == 0) {
-            if (bookmarks.isEmpty()) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("No bookmarks saved yet", color = TextSecondary)
-                }
-            } else {
-                LazyColumn(
-                    contentPadding = PaddingValues(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(bookmarks, key = { it.id }) { bm ->
-                        LibraryRow(
-                            title = bm.title,
-                            url = bm.url,
-                            isBookmark = true,
-                            onClick = { onOpenUrl(bm.url) },
-                            onDelete = { onDeleteBookmark(bm.id) }
-                        )
+        when (selectedTab) {
+            0 -> {
+                if (bookmarks.isEmpty()) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("No bookmarks saved yet", color = TextSecondary)
+                    }
+                } else {
+                    LazyColumn(
+                        contentPadding = PaddingValues(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(bookmarks, key = { it.id }) { bm ->
+                            LibraryRow(
+                                title = bm.title,
+                                subtitle = bm.url,
+                                icon = Icons.Rounded.Bookmark,
+                                onClick = { onOpenUrl(bm.url) },
+                                onDelete = { onDeleteBookmark(bm.id) }
+                            )
+                        }
                     }
                 }
             }
-        } else {
-            if (history.isEmpty()) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("No browsing history", color = TextSecondary)
+            1 -> {
+                if (history.isEmpty()) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("No browsing history", color = TextSecondary)
+                    }
+                } else {
+                    LazyColumn(
+                        contentPadding = PaddingValues(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(history, key = { it.id }) { item ->
+                            LibraryRow(
+                                title = item.title,
+                                subtitle = item.url,
+                                icon = Icons.Rounded.History,
+                                onClick = { onOpenUrl(item.url) },
+                                onDelete = { onDeleteHistory(item.id) }
+                            )
+                        }
+                    }
                 }
-            } else {
-                LazyColumn(
-                    contentPadding = PaddingValues(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(history, key = { it.id }) { item ->
-                        LibraryRow(
-                            title = item.title,
-                            url = item.url,
-                            isBookmark = false,
-                            onClick = { onOpenUrl(item.url) },
-                            onDelete = { onDeleteHistory(item.id) }
-                        )
+            }
+            else -> {
+                if (offlinePages.isEmpty()) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("No offline pages saved yet", color = TextSecondary)
+                    }
+                } else {
+                    LazyColumn(
+                        contentPadding = PaddingValues(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(offlinePages, key = { it.id }) { page ->
+                            LibraryRow(
+                                title = page.title,
+                                subtitle = "${DownloadUtils.formatBytes(page.sizeBytes)} • ${page.originalUrl}",
+                                icon = Icons.Rounded.DownloadDone,
+                                onClick = { onOpenOfflinePage(page) },
+                                onDelete = { onDeleteOfflinePage(page.id) }
+                            )
+                        }
                     }
                 }
             }
@@ -167,8 +204,8 @@ fun HistoryBookmarksScreen(
 @Composable
 private fun LibraryRow(
     title: String,
-    url: String,
-    isBookmark: Boolean,
+    subtitle: String,
+    icon: ImageVector,
     onClick: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -183,7 +220,7 @@ private fun LibraryRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(
-            imageVector = if (isBookmark) Icons.Rounded.Bookmark else Icons.Rounded.History,
+            imageVector = icon,
             contentDescription = null,
             tint = ElectricCyan,
             modifier = Modifier.size(18.dp)
@@ -200,7 +237,7 @@ private fun LibraryRow(
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
-                text = url,
+                text = subtitle,
                 color = TextSecondary,
                 fontSize = 11.sp,
                 maxLines = 1,

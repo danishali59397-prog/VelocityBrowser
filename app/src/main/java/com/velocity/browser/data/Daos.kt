@@ -175,6 +175,36 @@ interface DownloadDao {
     @Query("UPDATE downloads SET wifiOnly = :wifiOnly, updatedAt = :updatedAt WHERE id = :id")
     suspend fun updateWifiOnly(id: Long, wifiOnly: Boolean, updatedAt: Long = System.currentTimeMillis())
 
+    @Query(
+        """
+        UPDATE downloads
+        SET isInVault = :isInVault,
+            exportedUri = :exportedUri,
+            localExportPath = :localExportPath,
+            updatedAt = :updatedAt
+        WHERE id = :id
+        """
+    )
+    suspend fun updateVaultLocation(
+        id: Long,
+        isInVault: Boolean,
+        exportedUri: String?,
+        localExportPath: String?,
+        updatedAt: Long = System.currentTimeMillis()
+    )
+
+    @Query("UPDATE downloads SET scheduledAtMs = :scheduledAtMs, status = :status, errorMessage = :errorMessage, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun updateSchedule(
+        id: Long,
+        scheduledAtMs: Long,
+        status: String,
+        errorMessage: String? = null,
+        updatedAt: Long = System.currentTimeMillis()
+    )
+
+    @Query("SELECT * FROM downloads WHERE scheduledAtMs > 0 AND scheduledAtMs <= :nowMs AND status != 'COMPLETED'")
+    suspend fun getDueScheduledDownloads(nowMs: Long): List<DownloadEntity>
+
     @Query("UPDATE downloads SET fileName = :fileName, updatedAt = :updatedAt WHERE id = :id")
     suspend fun renameDownload(id: Long, fileName: String, updatedAt: Long = System.currentTimeMillis())
 
@@ -206,6 +236,9 @@ interface DownloadDao {
 interface BookmarkDao {
     @Query("SELECT * FROM bookmarks ORDER BY createdAt DESC")
     fun observeAll(): Flow<List<BookmarkEntity>>
+
+    @Query("SELECT * FROM bookmarks ORDER BY createdAt DESC")
+    suspend fun getAllOnce(): List<BookmarkEntity>
 
     @Query("SELECT EXISTS(SELECT 1 FROM bookmarks WHERE url = :url)")
     suspend fun isBookmarked(url: String): Boolean
@@ -253,4 +286,19 @@ interface TabDao {
             insertAll(tabs)
         }
     }
+}
+
+@Dao
+interface OfflinePageDao {
+    @Query("SELECT * FROM offline_pages ORDER BY savedAt DESC")
+    fun observeAll(): Flow<List<OfflinePageEntity>>
+
+    @Query("SELECT * FROM offline_pages WHERE id = :id")
+    suspend fun getById(id: Long): OfflinePageEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(page: OfflinePageEntity): Long
+
+    @Query("DELETE FROM offline_pages WHERE id = :id")
+    suspend fun deleteById(id: Long)
 }

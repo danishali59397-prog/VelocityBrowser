@@ -92,6 +92,7 @@ fun HomeSpeedDialScreen(
     onOpenDownloadFile: (DownloadEntity) -> Unit,
     onSwitchSearchEngine: () -> Unit,
     onOpenPrivacyCenter: () -> Unit,
+    speedDialPins: List<SpeedDialItem> = SpeedDialItem.DEFAULT_ITEMS,
     modifier: Modifier = Modifier
 ) {
     var query by remember { mutableStateOf("") }
@@ -358,7 +359,7 @@ fun HomeSpeedDialScreen(
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 1.4.sp
                 )
-                val rows = SpeedDialItem.DEFAULT_ITEMS.chunked(4)
+                val rows = speedDialPins.ifEmpty { SpeedDialItem.DEFAULT_ITEMS }.chunked(4)
                 rows.forEach { rowItems ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),

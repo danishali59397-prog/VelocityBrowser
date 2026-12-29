@@ -41,7 +41,8 @@ class VelocityApplication : Application() {
         browserRepository = BrowserRepository(
             bookmarkDao = database.bookmarkDao(),
             historyDao = database.historyDao(),
-            tabDao = database.tabDao()
+            tabDao = database.tabDao(),
+            offlinePageDao = database.offlinePageDao()
         )
         downloadCoordinator = DownloadCoordinator(
             context = this,

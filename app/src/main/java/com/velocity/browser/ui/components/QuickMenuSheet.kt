@@ -21,14 +21,18 @@ import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DataSaverOn
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.FindInPage
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.LocalFireDepartment
+import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.PhonelinkLock
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -69,6 +73,7 @@ fun QuickMenuSheet(
     isPrivacyProtected: Boolean,
     screenStealthEnabled: Boolean,
     isSiteShieldPaused: Boolean,
+    toolbarAtBottom: Boolean = true,
     onDismiss: () -> Unit,
     onNewTab: () -> Unit,
     onNewPrivateTab: () -> Unit,
@@ -77,6 +82,10 @@ fun QuickMenuSheet(
     onOpenBookmarksHistory: () -> Unit,
     onOpenDownloads: () -> Unit,
     onOpenFindInPage: () -> Unit,
+    onOpenReaderMode: () -> Unit = {},
+    onOpenBatchGrabber: () -> Unit = {},
+    onSaveOffline: () -> Unit = {},
+    onToggleToolbarPosition: () -> Unit = {},
     onToggleDesktop: () -> Unit,
     onToggleForceDark: () -> Unit,
     onToggleLiteMode: () -> Unit,
@@ -117,6 +126,13 @@ fun QuickMenuSheet(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                MenuTile(Icons.Rounded.MenuBook, "Reader", Modifier.weight(1f), highlighted = true) { onOpenReaderMode(); onDismiss() }
+                MenuTile(Icons.Rounded.Link, "Batch Grab", Modifier.weight(1f)) { onOpenBatchGrabber(); onDismiss() }
+                MenuTile(Icons.Rounded.DownloadDone, "Save Page", Modifier.weight(1f)) { onSaveOffline(); onDismiss() }
+                MenuTile(Icons.Rounded.SwapVert, if (toolbarAtBottom) "Bar: Bot" else "Bar: Top", Modifier.weight(1f)) { onToggleToolbarPosition(); onDismiss() }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 MenuTile(
                     icon = if (isBookmarked) Icons.Rounded.BookmarkAdded else Icons.Rounded.BookmarkAdd,
                     label = if (isBookmarked) "Saved" else "Bookmark",
@@ -125,11 +141,11 @@ fun QuickMenuSheet(
                 ) { onToggleBookmark(); onDismiss() }
                 MenuTile(Icons.Rounded.Bookmarks, "Library", Modifier.weight(1f)) { onOpenBookmarksHistory(); onDismiss() }
                 MenuTile(Icons.Rounded.FindInPage, "Find", Modifier.weight(1f)) { onOpenFindInPage(); onDismiss() }
-                MenuTile(Icons.Rounded.DesktopWindows, if (tab.isDesktopMode) "Desktop On" else "Desktop", Modifier.weight(1f), highlighted = tab.isDesktopMode) { onToggleDesktop(); onDismiss() }
+                MenuTile(Icons.Rounded.DesktopWindows, if (tab.isDesktopMode) "Site: PC" else "Site: Mob", Modifier.weight(1f), highlighted = tab.isDesktopMode) { onToggleDesktop(); onDismiss() }
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                MenuTile(Icons.Rounded.DarkMode, if (forceDarkEnabled) "Dark On" else "Dark", Modifier.weight(1f), highlighted = forceDarkEnabled) { onToggleForceDark(); onDismiss() }
+                MenuTile(Icons.Rounded.DarkMode, if (forceDarkEnabled) "Site Dark" else "Site Light", Modifier.weight(1f), highlighted = forceDarkEnabled) { onToggleForceDark(); onDismiss() }
                 MenuTile(Icons.Rounded.DataSaverOn, if (liteModeEnabled) "Lite On" else "Lite Mode", Modifier.weight(1f), highlighted = liteModeEnabled) { onToggleLiteMode(); onDismiss() }
                 MenuTile(Icons.Rounded.Headphones, if (backgroundAudioEnabled) "Audio On" else "Bg Audio", Modifier.weight(1f), highlighted = backgroundAudioEnabled) { onToggleBgAudio(); onDismiss() }
                 MenuTile(
@@ -188,15 +204,15 @@ private fun MenuTile(
                 shape = RoundedCornerShape(14.dp)
             )
             .clickable { onClick() }
-            .padding(vertical = 11.dp, horizontal = 6.dp),
+            .padding(vertical = 10.dp, horizontal = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(21.dp))
-        Spacer(modifier = Modifier.height(5.dp))
+        Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(20.dp))
+        Spacer(modifier = Modifier.height(4.dp))
         Text(
             text = label,
             color = if (highlighted) accentColor else TextSecondary,
-            fontSize = 11.sp,
+            fontSize = 10.sp,
             fontWeight = FontWeight.Medium,
             textAlign = TextAlign.Center,
             maxLines = 1

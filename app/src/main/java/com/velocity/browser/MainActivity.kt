@@ -109,9 +109,24 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (::browserController.isInitialized && browserController.settings.value.clipboardCatcherEnabled) {
+            window.decorView.post {
+                runCatching {
+                    val cm = getSystemService(CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                    val text = cm?.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()
+                    browserController.checkClipboardForMedia(text)
+                }
+            }
+        }
+    }
+
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (::browserController.isInitialized && browserController.fullscreenVideo.value != null) {
+        val hasWebVideo = ::browserController.isInitialized && browserController.fullscreenVideo.value != null
+        val hasMedia3Player = ::downloadViewModel.isInitialized && downloadViewModel.activePlayerRequest.value != null
+        if (hasWebVideo || hasMedia3Player) {
             enterVideoPipMode()
         }
     }
