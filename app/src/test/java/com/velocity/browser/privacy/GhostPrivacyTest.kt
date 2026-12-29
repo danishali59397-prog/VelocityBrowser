@@ -98,14 +98,21 @@ class GhostPrivacyTest {
         assertTrue(defaults.antiFingerprintEnabled)
         assertTrue(defaults.webrtcBlockEnabled)
         assertTrue(defaults.stripTrackingParamsEnabled)
-        assertTrue(defaults.screenStealthEnabled)
+        assertFalse(defaults.screenStealthEnabled)
         assertFalse(defaults.networkSuggestionsEnabled)
         assertTrue(CustomProxyConfig.ORBOT_TOR_PRESET.isValid)
         assertEquals(9050, CustomProxyConfig.ORBOT_TOR_PRESET.port)
 
         val defaultReport = PrivacyScoreCalculator.evaluate(defaults, isVpnOrProxyConnected = false)
-        assertEquals(100, defaultReport.score)
+        assertEquals(95, defaultReport.score)
         assertEquals(GhostTier.GHOST, defaultReport.tier)
+
+        val stealthReport = PrivacyScoreCalculator.evaluate(
+            defaults.copy(screenStealthEnabled = true),
+            isVpnOrProxyConnected = false
+        )
+        assertEquals(100, stealthReport.score)
+        assertEquals(GhostTier.GHOST, stealthReport.tier)
 
         val degraded = defaults.copy(
             adBlockEnabled = false,
