@@ -23,12 +23,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Brightness6
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
-import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -228,7 +228,7 @@ fun FullscreenVideoOverlay(
             ) {
                 when {
                     txt.startsWith("Brightness") -> Icon(Icons.Rounded.Brightness6, null, tint = ElectricCyan, modifier = Modifier.size(18.dp))
-                    txt.startsWith("Volume") -> Icon(Icons.Rounded.VolumeUp, null, tint = ElectricCyan, modifier = Modifier.size(18.dp))
+                    txt.startsWith("Volume") -> Icon(Icons.AutoMirrored.Rounded.VolumeUp, null, tint = ElectricCyan, modifier = Modifier.size(18.dp))
                 }
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(txt, color = ElectricCyan, fontSize = 15.sp, fontWeight = FontWeight.Bold)
