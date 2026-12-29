@@ -116,6 +116,9 @@ class WebViewManager(
     var sitePrefs: Map<String, PerSitePreference> = emptyMap()
 
     @Volatile
+    var userScripts: List<UserScriptItem> = emptyList()
+
+    @Volatile
     var liteModeEnabled: Boolean = false
 
     @Volatile

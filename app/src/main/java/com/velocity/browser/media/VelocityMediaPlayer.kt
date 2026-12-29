@@ -172,7 +172,7 @@ fun VelocityMediaPlayerOverlay(
                 val savedPos = playbackPrefs.getLong(positionKey, 0L)
                 if (savedPos > 5_000L) {
                     seekTo(savedPos)
-                    gestureHud = "Resumed at ${formatPlayerTime(savedPos)}"
+                    gestureHud = "Resumed at ${formatTime(savedPos)}"
                 }
                 playWhenReady = true
             }
