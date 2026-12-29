@@ -776,49 +776,92 @@ class WebViewManager(
                 resultMsg: Message?
             ): Boolean {
                 val sourceUrl = lastPageUrls[tab.id]
-                val hitUrl = view?.hitTestResult?.extra
                 if (!isUserGesture) {
                     callbacks.onAdBlocked(tab.id)
                     callbacks.onPopupBlockedMessage(tab.id)
                     return false
                 }
-                if (!hitUrl.isNullOrBlank()) {
-                    if (adBlocker.shouldBlockPopup(hitUrl, sourceUrl, isUserGesture = true)) {
+
+                // Always route target="_blank" through WebViewTransport so image-wrapped links
+                // (<a href="..."><img src="..."></a>) resolve to the real anchor href rather
+                // than hitTestResult.extra (which returns the image src for SRC_IMAGE_ANCHOR_TYPE).
+                val transportObj = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                val handled = java.util.concurrent.atomic.AtomicBoolean(false)
+                val transport = VelocityWebView(context)
+
+                fun dispatchTarget(rawTarget: String?) {
+                    val target = rawTarget?.trim().orEmpty()
+                    if (target.isBlank() || target == "about:blank") return
+                    if (!handled.compareAndSet(false, true)) return
+                    if (adBlocker.shouldBlockPopup(target, sourceUrl, isUserGesture = true)) {
                         callbacks.onAdBlocked(tab.id)
                         callbacks.onPopupBlockedMessage(tab.id)
-                        return false
+                    } else {
+                        callbacks.onOpenNewTab(target, tab.isIncognito)
                     }
-                    callbacks.onOpenNewTab(hitUrl, tab.isIncognito)
-                    return false
+                    transport.post {
+                        runCatching {
+                            transport.stopLoading()
+                            transport.destroy()
+                        }
+                    }
                 }
 
-                val transport = VelocityWebView(context)
                 transport.webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(
                         v: WebView?,
                         req: WebResourceRequest?
                     ): Boolean {
                         val target = req?.url?.toString().orEmpty()
-                        if (target.isNotBlank()) {
-                            if (adBlocker.shouldBlockPopup(target, sourceUrl, isUserGesture = true)) {
-                                callbacks.onAdBlocked(tab.id)
-                                callbacks.onPopupBlockedMessage(tab.id)
-                            } else {
-                                callbacks.onOpenNewTab(target, tab.isIncognito)
-                            }
-                        }
-                        transport.destroy()
+                        if (target.isBlank() || target == "about:blank") return false
+                        dispatchTarget(target)
                         return true
                     }
+
+                    override fun onPageStarted(v: WebView?, url: String?, favicon: Bitmap?) {
+                        if (!url.isNullOrBlank() && url != "about:blank") {
+                            dispatchTarget(url)
+                        }
+                    }
                 }
-                val obj = resultMsg?.obj as? WebView.WebViewTransport ?: return false
-                obj.webView = transport
+                transport.postDelayed({
+                    if (handled.compareAndSet(false, true)) {
+                        runCatching {
+                            transport.stopLoading()
+                            transport.destroy()
+                        }
+                    }
+                }, 10_000L)
+
+                transportObj.webView = transport
                 resultMsg.sendToTarget()
                 return true
             }
         }
 
         return webView
+    }
+
+    /**
+     * Resolves the real anchor href for HitTestResult (e.g., long-press/context actions).
+     * For SRC_IMAGE_ANCHOR_TYPE, hitTestResult.extra contains the image src rather than the
+     * wrapping <a> href, so we query requestFocusNodeHref and read "url".
+     */
+    fun resolveHitTestLinkUrl(webView: WebView, onResult: (String?) -> Unit) {
+        val hit = webView.hitTestResult
+        when (hit.type) {
+            WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE -> {
+                val handler = android.os.Handler(android.os.Looper.getMainLooper()) { msg ->
+                    val linkUrl = msg.data?.getString("url")?.takeIf { it.isNotBlank() }
+                    onResult(linkUrl)
+                    true
+                }
+                val message = handler.obtainMessage()
+                webView.requestFocusNodeHref(message)
+            }
+            WebView.HitTestResult.SRC_ANCHOR_TYPE -> onResult(hit.extra?.takeIf { it.isNotBlank() })
+            else -> onResult(null)
+        }
     }
 
     private fun applyDesktopMode(webView: WebView, enabled: Boolean) {
