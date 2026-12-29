@@ -5,10 +5,12 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.os.StatFs
 import com.velocity.browser.browser.BrowserPreferences
 import com.velocity.browser.data.DownloadChunkEntity
 import com.velocity.browser.data.DownloadDao
 import com.velocity.browser.data.DownloadEntity
+import com.velocity.browser.media.HlsDownloader
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -27,15 +29,17 @@ import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Coordinates the persistent download queue, concurrency limit, Wi-Fi-only gating,
- * live aggregate speed sampling, Room persistence, and ForegroundService lifecycle.
+ * Coordinates the persistent download queue, deduplication guard, StatFs storage guard,
+ * concurrency limit, Wi-Fi-only gating, seamless network-switch recovery, HLS streams,
+ * expired-link refresh, live speed sampling, Room persistence, and ForegroundService lifecycle.
  */
 class DownloadCoordinator(
     private val context: Context,
     private val downloadDao: DownloadDao,
     private val preferences: BrowserPreferences,
     val exporter: DownloadStorageExporter,
-    private val engine: SegmentedDownloadEngine = SegmentedDownloadEngine()
+    private val engine: SegmentedDownloadEngine = SegmentedDownloadEngine(),
+    private val hlsDownloader: HlsDownloader = HlsDownloader()
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeJobs = ConcurrentHashMap<Long, Job>()
@@ -53,25 +57,60 @@ class DownloadCoordinator(
     private val _activeCount = MutableStateFlow(0)
     val activeCount: StateFlow<Int> = _activeCount.asStateFlow()
 
+    private val _duplicatePrompt = MutableStateFlow<DuplicateDownloadCandidate?>(null)
+    val duplicatePrompt: StateFlow<DuplicateDownloadCandidate?> = _duplicatePrompt.asStateFlow()
+
+    @Volatile
+    private var lastTransportType: Int = TRANSPORT_NONE
+
     private val connectivityManager =
         context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            scope.launch { dispatchQueuedDownloads() }
+            scope.launch {
+                val newTransport = currentTransportType()
+                if (lastTransportType != TRANSPORT_NONE && lastTransportType != newTransport && activeJobs.isNotEmpty()) {
+                    // Network switched (e.g., Wi-Fi <-> Mobile): gracefully recycle active sockets so chunks resume cleanly
+                    restartActiveForNetworkSwitch()
+                } else {
+                    dispatchQueuedDownloads()
+                }
+                lastTransportType = newTransport
+            }
         }
 
         override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
-            if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
-                scope.launch { dispatchQueuedDownloads() }
+            scope.launch {
+                val newTransport = transportFromCapabilities(capabilities)
+                if (lastTransportType != TRANSPORT_NONE && lastTransportType != newTransport && activeJobs.isNotEmpty()) {
+                    restartActiveForNetworkSwitch()
+                } else if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+                    dispatchQueuedDownloads()
+                }
+                lastTransportType = newTransport
+            }
+        }
+
+        override fun onLost(network: Network) {
+            scope.launch {
+                if (currentTransportType() == TRANSPORT_NONE) {
+                    lastTransportType = TRANSPORT_NONE
+                }
             }
         }
     }
 
     init {
+        lastTransportType = currentTransportType()
         recoverInterruptedDownloads()
         registerNetworkWatcher()
         startSpeedSampler()
+        // Resume any previously queued items on launch (crash-proof session recovery)
+        scope.launch {
+            delay(600L)
+            dispatchQueuedDownloads()
+        }
     }
 
     private fun recoverInterruptedDownloads() {
@@ -96,6 +135,23 @@ class DownloadCoordinator(
         }
     }
 
+    private suspend fun restartActiveForNetworkSwitch() {
+        val onWifi = isOnWifi()
+        val ids = activeJobs.keys.toList()
+        ids.forEach { id ->
+            val entity = downloadDao.getDownloadById(id) ?: return@forEach
+            activeJobs.remove(id)?.cancel()
+            liveSpeeds.remove(id)
+            if (entity.wifiOnly && !onWifi) {
+                downloadDao.updateStatus(id, DownloadStatus.WAITING_WIFI.wire, errorMessage = "Switched to mobile data — waiting for Wi-Fi")
+            } else {
+                downloadDao.updateStatus(id, DownloadStatus.QUEUED.wire, errorMessage = null)
+            }
+        }
+        delay(350L)
+        dispatchQueuedDownloads()
+    }
+
     private fun startSpeedSampler() {
         scope.launch {
             while (isActive) {
@@ -105,14 +161,52 @@ class DownloadCoordinator(
                 _activeCount.value = activeJobs.size
                 if (sum > 0L || _speedHistory.value.isNotEmpty()) {
                     val sample = SpeedSample(System.currentTimeMillis(), sum)
-                    val updated = (_speedHistory.value + sample).takeLast(MAX_SPEED_SAMPLES)
-                    _speedHistory.value = updated
+                    _speedHistory.value = (_speedHistory.value + sample).takeLast(MAX_SPEED_SAMPLES)
                 }
             }
         }
     }
 
-    suspend fun enqueue(request: DownloadRequest): Long {
+    suspend fun findDuplicate(request: DownloadRequest): ExistingDownloadRef? {
+        val existing = downloadDao.getAllDownloadsOnce().map {
+            ExistingDownloadRef(
+                id = it.id,
+                url = it.url,
+                finalUrl = it.finalUrl,
+                fileName = it.fileName,
+                status = DownloadStatus.fromWire(it.status)
+            )
+        }
+        return DownloadDeduplicator.findDuplicate(request, existing)
+    }
+
+    /**
+     * Checks deduplication guard first unless [forceDuplicate] is true.
+     * Returns inserted download ID, or `null` if blocked awaiting user dialog choice.
+     */
+    suspend fun enqueue(request: DownloadRequest, forceDuplicate: Boolean = false): Long? {
+        if (!forceDuplicate) {
+            val dup = findDuplicate(request)
+            if (dup != null) {
+                _duplicatePrompt.value = DuplicateDownloadCandidate(
+                    existingId = dup.id,
+                    existingFileName = dup.fileName,
+                    existingStatus = dup.status,
+                    existingUrl = dup.url,
+                    request = request
+                )
+                return null
+            }
+        }
+
+        // Early StatFs check when Content-Length is already known
+        if (request.contentLengthHint > 0L) {
+            val available = availableStorageBytes()
+            if (!DownloadUtils.hasSufficientStorage(available, request.contentLengthHint)) {
+                throw InsufficientStorageException(request.contentLengthHint, available)
+            }
+        }
+
         val settings = preferences.settingsFlow.first()
         val effectiveThreads = request.threadCount.coerceIn(
             DownloadRequest.MIN_THREAD_COUNT,
@@ -123,9 +217,18 @@ class DownloadCoordinator(
             contentDisposition = null,
             suggestedName = request.suggestedFileName,
             mimeType = request.mimeType
-        )
-        val resolvedMime = request.mimeType?.takeIf { it.isNotBlank() }
-            ?: DownloadUtils.guessMimeType(initialFileName)
+        ).let { name ->
+            if (request.isHls && !name.lowercase().endsWith(".ts") && !name.lowercase().endsWith(".mp4")) {
+                name.substringBeforeLast('.') + ".ts"
+            } else {
+                name
+            }
+        }
+        val resolvedMime = when {
+            request.isHls -> "video/mp2t"
+            !request.mimeType.isNullOrBlank() -> request.mimeType
+            else -> DownloadUtils.guessMimeType(initialFileName)
+        }
         val wifiOnly = request.wifiOnly || settings.wifiOnlyDownloads
 
         val entity = DownloadEntity(
@@ -141,11 +244,47 @@ class DownloadCoordinator(
             },
             threadCount = effectiveThreads,
             headersJson = DownloadUtils.encodeHeadersJson(request.headers),
-            wifiOnly = wifiOnly
+            wifiOnly = wifiOnly,
+            isHls = request.isHls
         )
         val id = downloadDao.insertDownload(entity)
         dispatchQueuedDownloads()
         return id
+    }
+
+    fun dismissDuplicatePrompt() {
+        _duplicatePrompt.value = null
+    }
+
+    fun downloadDuplicateAgain() {
+        val candidate = _duplicatePrompt.value ?: return
+        _duplicatePrompt.value = null
+        scope.launch {
+            runCatching { enqueue(candidate.request, forceDuplicate = true) }
+        }
+    }
+
+    fun availableStorageBytes(): Long {
+        return runCatching {
+            val dir = exporter.stagingDir()
+            val stat = StatFs(dir.absolutePath)
+            stat.availableBytes
+        }.getOrDefault(Long.MAX_VALUE)
+    }
+
+    fun refreshExpiredLink(id: Long, newUrl: String, newCookie: String? = null, newReferer: String? = null) {
+        scope.launch {
+            val entity = downloadDao.getDownloadById(id) ?: return@launch
+            val headers = DownloadUtils.decodeHeadersJson(entity.headersJson).toMutableMap()
+            if (!newCookie.isNullOrBlank()) headers["Cookie"] = newCookie.trim()
+            if (!newReferer.isNullOrBlank()) headers["Referer"] = newReferer.trim()
+            downloadDao.refreshDownloadLink(
+                id = id,
+                newUrl = newUrl.trim(),
+                headersJson = DownloadUtils.encodeHeadersJson(headers)
+            )
+            dispatchQueuedDownloads()
+        }
     }
 
     fun pause(id: Long) {
@@ -180,7 +319,7 @@ class DownloadCoordinator(
             } else {
                 DownloadStatus.QUEUED.wire
             }
-            downloadDao.updateStatus(id, status, errorMessage = null)
+            downloadDao.updateStatus(id, status, errorMessage = null, needsLinkRefresh = false)
             dispatchQueuedDownloads()
         }
     }
@@ -190,7 +329,7 @@ class DownloadCoordinator(
             allDownloads.value
                 .filter {
                     val s = DownloadStatus.fromWire(it.status)
-                    s.isResumable
+                    s.isResumable && s != DownloadStatus.LINK_EXPIRED
                 }
                 .forEach { entity ->
                     val status = if (entity.wifiOnly && !isOnWifi()) {
@@ -212,6 +351,7 @@ class DownloadCoordinator(
             downloadDao.updateStatus(id, DownloadStatus.CANCELLED.wire)
             if (deleteFiles && entity != null) {
                 exporter.deleteFileArtifacts(entity)
+                File(exporter.stagingDir(), "hls_${id}").deleteRecursively()
                 downloadDao.deleteDownload(id)
             }
             refreshServiceState()
@@ -238,6 +378,7 @@ class DownloadCoordinator(
             val entity = downloadDao.getDownloadById(id)
             if (removeFile && entity != null) {
                 exporter.deleteFileArtifacts(entity)
+                File(exporter.stagingDir(), "hls_${id}").deleteRecursively()
             }
             downloadDao.deleteDownload(id)
             refreshServiceState()
@@ -298,7 +439,6 @@ class DownloadCoordinator(
             val maxConcurrent = settings.maxConcurrentDownloads.coerceIn(1, 6)
             val onWifi = isOnWifi()
 
-            // Re-promote waiting_wifi items when Wi-Fi connects
             if (onWifi) {
                 allDownloads.value
                     .filter { it.status == DownloadStatus.WAITING_WIFI.wire }
@@ -328,109 +468,27 @@ class DownloadCoordinator(
                 val headers = DownloadUtils.decodeHeadersJson(entity.headersJson)
                 val existingTemp = entity.tempFilePath?.let { File(it) }
                 val tempFile = existingTemp ?: exporter.tempFileFor(entity.id, entity.fileName)
-                val savedChunks = downloadDao.getChunksForDownload(entity.id).map {
-                    ChunkRange(
-                        index = it.chunkIndex,
-                        startByte = it.startByte,
-                        endByte = it.endByte,
-                        downloadedBytes = it.downloadedBytes,
-                        state = ChunkState.fromWire(it.state)
-                    )
+
+                if (entity.isHls) {
+                    runHlsJob(entity, tempFile, headers)
+                } else {
+                    runStandardJob(entity, tempFile, headers)
                 }
-
-                val existingProbe = if (!entity.finalUrl.isNullOrBlank() && entity.totalBytes > 0L) {
-                    ProbeResult(
-                        finalUrl = entity.finalUrl,
-                        contentLength = entity.totalBytes,
-                        supportsRanges = entity.supportsRanges,
-                        fileName = entity.fileName,
-                        mimeType = entity.mimeType,
-                        etag = entity.etag,
-                        lastModified = entity.lastModified
-                    )
-                } else null
-
-                val persistence = object : DownloadPersistence {
-                    override suspend fun onProbeComplete(probe: ProbeResult, tempFilePath: String) {
-                        downloadDao.updateProbeMetadata(
-                            id = entity.id,
-                            finalUrl = probe.finalUrl,
-                            fileName = probe.fileName,
-                            mimeType = probe.mimeType,
-                            totalBytes = probe.contentLength,
-                            supportsRanges = probe.supportsRanges,
-                            etag = probe.etag,
-                            lastModified = probe.lastModified,
-                            tempFilePath = tempFilePath
-                        )
-                        downloadDao.updateStatus(entity.id, DownloadStatus.DOWNLOADING.wire)
-                    }
-
-                    override suspend fun onProgress(snapshot: DownloadProgressSnapshot) {
-                        liveSpeeds[entity.id] = snapshot.speedBytesPerSec
-                        val currentEntity = downloadDao.getDownloadById(entity.id)
-                        val currentStatus = currentEntity?.status
-                        val writeStatus = if (currentStatus == DownloadStatus.PAUSED.wire ||
-                            currentStatus == DownloadStatus.CANCELLED.wire ||
-                            currentStatus == DownloadStatus.WAITING_WIFI.wire ||
-                            currentStatus == DownloadStatus.COMPLETED.wire
-                        ) {
-                            currentStatus
-                        } else {
-                            DownloadStatus.DOWNLOADING.wire
-                        }
-                        downloadDao.updateProgress(
-                            id = entity.id,
-                            status = writeStatus,
-                            downloadedBytes = snapshot.downloadedBytes,
-                            speedBytesPerSec = snapshot.speedBytesPerSec
-                        )
-                        if (snapshot.chunks.isNotEmpty()) {
-                            downloadDao.replaceChunks(
-                                downloadId = entity.id,
-                                chunks = snapshot.chunks.map { chunk ->
-                                    DownloadChunkEntity(
-                                        downloadId = entity.id,
-                                        chunkIndex = chunk.index,
-                                        startByte = chunk.startByte,
-                                        endByte = chunk.endByte,
-                                        downloadedBytes = chunk.downloadedBytes,
-                                        state = chunk.state.wire
-                                    )
-                                }
-                            )
-                        }
-                    }
-                }
-
-                val result = engine.download(
-                    url = entity.url,
-                    tempFile = tempFile,
-                    headers = headers,
-                    requestedThreads = entity.threadCount,
-                    suggestedFileName = entity.fileName,
-                    mimeTypeHint = entity.mimeType,
-                    existingProbe = existingProbe,
-                    existingChunks = savedChunks,
-                    persistence = persistence
-                )
-
-                val latestName = downloadDao.getDownloadById(entity.id)?.fileName ?: result.probe.fileName
-                val exported = exporter.exportToPublicDownloads(
-                    tempFile = tempFile,
-                    fileName = latestName,
-                    mimeType = result.probe.mimeType
-                )
-                downloadDao.markCompleted(
-                    id = entity.id,
-                    finalBytes = result.finalBytes,
-                    exportedUri = exported.uriString,
-                    localExportPath = exported.localPath
-                )
-                downloadDao.deleteChunksForDownload(entity.id)
-                DownloadForegroundService.postCompletionNotification(context, entity.id, latestName, success = true)
             } catch (_: CancellationException) {
-                // Keep exact status set by pause()/cancel()
+                // Keep exact status set by pause()/cancel()/network-switch
+            } catch (expired: ExpiredLinkException) {
+                val msg = expired.message ?: "Link expired — tap Refresh Link to resume"
+                downloadDao.updateStatus(
+                    id = entity.id,
+                    status = DownloadStatus.LINK_EXPIRED.wire,
+                    errorMessage = msg,
+                    needsLinkRefresh = true
+                )
+                DownloadForegroundService.postCompletionNotification(context, entity.id, entity.fileName, success = false, error = msg)
+            } catch (storage: InsufficientStorageException) {
+                val msg = storage.message ?: "Insufficient device storage"
+                downloadDao.updateStatus(entity.id, DownloadStatus.FAILED.wire, errorMessage = msg)
+                DownloadForegroundService.postCompletionNotification(context, entity.id, entity.fileName, success = false, error = msg)
             } catch (e: Throwable) {
                 val msg = e.message?.take(180) ?: "Download failed"
                 downloadDao.updateStatus(entity.id, DownloadStatus.FAILED.wire, errorMessage = msg)
@@ -448,23 +506,198 @@ class DownloadCoordinator(
         refreshServiceState()
     }
 
+    private suspend fun runHlsJob(
+        entity: DownloadEntity,
+        tempFile: File,
+        headers: Map<String, String>
+    ) {
+        downloadDao.updateStatus(entity.id, DownloadStatus.DOWNLOADING.wire)
+        val segDir = File(exporter.stagingDir(), "hls_${entity.id}")
+        val result = hlsDownloader.download(
+            playlistUrl = entity.url,
+            outputFile = tempFile,
+            segmentsDir = segDir,
+            headers = headers,
+            threadCount = entity.threadCount
+        ) { bytes, completedSegs, totalSegs, speed ->
+            liveSpeeds[entity.id] = speed
+            val current = downloadDao.getDownloadById(entity.id)?.status
+            val writeStatus = if (current in setOf(
+                    DownloadStatus.PAUSED.wire,
+                    DownloadStatus.CANCELLED.wire,
+                    DownloadStatus.WAITING_WIFI.wire,
+                    DownloadStatus.COMPLETED.wire
+                )
+            ) current!! else DownloadStatus.DOWNLOADING.wire
+            downloadDao.updateHlsProgress(
+                id = entity.id,
+                status = writeStatus,
+                downloadedBytes = bytes,
+                completedSegments = completedSegs,
+                totalSegments = totalSegs,
+                speedBytesPerSec = speed
+            )
+        }
+
+        val latestName = downloadDao.getDownloadById(entity.id)?.fileName ?: entity.fileName
+        val exported = exporter.exportToPublicDownloads(
+            tempFile = result.outputFile,
+            fileName = latestName,
+            mimeType = "video/mp2t"
+        )
+        downloadDao.markCompleted(
+            id = entity.id,
+            finalBytes = result.totalBytes,
+            exportedUri = exported.uriString,
+            localExportPath = exported.localPath
+        )
+        DownloadForegroundService.postCompletionNotification(context, entity.id, latestName, success = true)
+    }
+
+    private suspend fun runStandardJob(
+        entity: DownloadEntity,
+        tempFile: File,
+        headers: Map<String, String>
+    ) {
+        val savedChunks = downloadDao.getChunksForDownload(entity.id).map {
+            ChunkRange(
+                index = it.chunkIndex,
+                startByte = it.startByte,
+                endByte = it.endByte,
+                downloadedBytes = it.downloadedBytes,
+                state = ChunkState.fromWire(it.state)
+            )
+        }
+
+        val existingProbe = if (!entity.finalUrl.isNullOrBlank() && entity.totalBytes > 0L) {
+            ProbeResult(
+                finalUrl = entity.finalUrl,
+                contentLength = entity.totalBytes,
+                supportsRanges = entity.supportsRanges,
+                fileName = entity.fileName,
+                mimeType = entity.mimeType,
+                etag = entity.etag,
+                lastModified = entity.lastModified
+            )
+        } else null
+
+        val persistence = object : DownloadPersistence {
+            override suspend fun onProbeComplete(probe: ProbeResult, tempFilePath: String) {
+                if (probe.contentLength > 0L && savedChunks.isEmpty()) {
+                    val available = availableStorageBytes()
+                    if (!DownloadUtils.hasSufficientStorage(available, probe.contentLength)) {
+                        throw InsufficientStorageException(probe.contentLength, available)
+                    }
+                }
+                downloadDao.updateProbeMetadata(
+                    id = entity.id,
+                    finalUrl = probe.finalUrl,
+                    fileName = probe.fileName,
+                    mimeType = probe.mimeType,
+                    totalBytes = probe.contentLength,
+                    supportsRanges = probe.supportsRanges,
+                    etag = probe.etag,
+                    lastModified = probe.lastModified,
+                    tempFilePath = tempFilePath
+                )
+                downloadDao.updateStatus(entity.id, DownloadStatus.DOWNLOADING.wire)
+            }
+
+            override suspend fun onProgress(snapshot: DownloadProgressSnapshot) {
+                liveSpeeds[entity.id] = snapshot.speedBytesPerSec
+                val currentStatus = downloadDao.getDownloadById(entity.id)?.status
+                val writeStatus = if (currentStatus in setOf(
+                        DownloadStatus.PAUSED.wire,
+                        DownloadStatus.CANCELLED.wire,
+                        DownloadStatus.WAITING_WIFI.wire,
+                        DownloadStatus.LINK_EXPIRED.wire,
+                        DownloadStatus.COMPLETED.wire
+                    )
+                ) {
+                    currentStatus!!
+                } else {
+                    DownloadStatus.DOWNLOADING.wire
+                }
+                downloadDao.updateProgress(
+                    id = entity.id,
+                    status = writeStatus,
+                    downloadedBytes = snapshot.downloadedBytes,
+                    speedBytesPerSec = snapshot.speedBytesPerSec
+                )
+                if (snapshot.chunks.isNotEmpty()) {
+                    downloadDao.replaceChunks(
+                        downloadId = entity.id,
+                        chunks = snapshot.chunks.map { chunk ->
+                            DownloadChunkEntity(
+                                downloadId = entity.id,
+                                chunkIndex = chunk.index,
+                                startByte = chunk.startByte,
+                                endByte = chunk.endByte,
+                                downloadedBytes = chunk.downloadedBytes,
+                                state = chunk.state.wire
+                            )
+                        }
+                    )
+                }
+            }
+        }
+
+        val result = engine.download(
+            url = entity.url,
+            tempFile = tempFile,
+            headers = headers,
+            requestedThreads = entity.threadCount,
+            suggestedFileName = entity.fileName,
+            mimeTypeHint = entity.mimeType,
+            existingProbe = existingProbe,
+            existingChunks = savedChunks,
+            persistence = persistence
+        )
+
+        val latestName = downloadDao.getDownloadById(entity.id)?.fileName ?: result.probe.fileName
+        val exported = exporter.exportToPublicDownloads(
+            tempFile = tempFile,
+            fileName = latestName,
+            mimeType = result.probe.mimeType
+        )
+        downloadDao.markCompleted(
+            id = entity.id,
+            finalBytes = result.finalBytes,
+            exportedUri = exported.uriString,
+            localExportPath = exported.localPath
+        )
+        downloadDao.deleteChunksForDownload(entity.id)
+        DownloadForegroundService.postCompletionNotification(context, entity.id, latestName, success = true)
+    }
+
     private fun refreshServiceState() {
-        val hasActive = activeJobs.isNotEmpty()
-        if (hasActive) {
+        if (activeJobs.isNotEmpty()) {
             DownloadForegroundService.startOrUpdate(context)
         }
     }
 
-    fun isOnWifi(): Boolean {
-        val activeNetwork = connectivityManager.activeNetwork ?: return false
-        val caps = connectivityManager.getNetworkCapabilities(activeNetwork) ?: return false
-        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+    fun isOnWifi(): Boolean = currentTransportType() == TRANSPORT_WIFI
+
+    private fun currentTransportType(): Int {
+        val activeNetwork = connectivityManager.activeNetwork ?: return TRANSPORT_NONE
+        val caps = connectivityManager.getNetworkCapabilities(activeNetwork) ?: return TRANSPORT_NONE
+        return transportFromCapabilities(caps)
+    }
+
+    private fun transportFromCapabilities(caps: NetworkCapabilities): Int = when {
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> TRANSPORT_WIFI
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> TRANSPORT_CELLULAR
+        else -> TRANSPORT_OTHER
     }
 
     fun activeDownloadIds(): Set<Long> = activeJobs.keys.toSet()
 
     companion object {
         private const val MAX_SPEED_SAMPLES = 60
+        private const val TRANSPORT_NONE = 0
+        private const val TRANSPORT_WIFI = 1
+        private const val TRANSPORT_CELLULAR = 2
+        private const val TRANSPORT_OTHER = 3
     }
 }

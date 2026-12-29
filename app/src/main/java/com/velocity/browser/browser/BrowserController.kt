@@ -1,14 +1,23 @@
 package com.velocity.browser.browser
 
 import android.content.Context
+import android.view.View
+import android.webkit.WebChromeClient
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.velocity.browser.BuildConfig
 import com.velocity.browser.adblock.AdBlocker
 import com.velocity.browser.adblock.DetectedMedia
 import com.velocity.browser.data.BookmarkEntity
 import com.velocity.browser.data.HistoryEntity
+import com.velocity.browser.downloader.DohProvider
 import com.velocity.browser.downloader.DownloadCoordinator
 import com.velocity.browser.downloader.DownloadRequest
+import com.velocity.browser.downloader.HttpClientProvider
+import com.velocity.browser.media.BackgroundAudioService
+import com.velocity.browser.media.HlsDownloader
+import com.velocity.browser.media.HlsPlaylistResult
+import com.velocity.browser.media.HlsVariant
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -20,15 +29,29 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+data class FullscreenVideoState(
+    val view: View,
+    val callback: WebChromeClient.CustomViewCallback
+)
+
+data class HlsPickerState(
+    val sourceMedia: DetectedMedia,
+    val variants: List<HlsVariant>,
+    val isLoading: Boolean = false,
+    val error: String? = null
+)
+
 class BrowserController(
     context: Context,
     private val preferences: BrowserPreferences,
     private val repository: BrowserRepository,
     val adBlocker: AdBlocker,
-    private val downloadCoordinator: DownloadCoordinator
+    private val downloadCoordinator: DownloadCoordinator,
+    private val hlsDownloader: HlsDownloader = HlsDownloader()
 ) : ViewModel(), WebViewCallbacks {
 
-    val webViewManager = WebViewManager(context.applicationContext, adBlocker, this)
+    private val appContext = context.applicationContext
+    val webViewManager = WebViewManager(appContext, adBlocker, this)
 
     val settings: StateFlow<BrowserSettings> = preferences.settingsFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, BrowserSettings())
@@ -55,10 +78,32 @@ class BrowserController(
     private val _isCurrentBookmarked = MutableStateFlow(false)
     val isCurrentBookmarked: StateFlow<Boolean> = _isCurrentBookmarked.asStateFlow()
 
-    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 12)
+    private val _fullscreenVideo = MutableStateFlow<FullscreenVideoState?>(null)
+    val fullscreenVideo: StateFlow<FullscreenVideoState?> = _fullscreenVideo.asStateFlow()
+
+    private val _hlsPicker = MutableStateFlow<HlsPickerState?>(null)
+    val hlsPicker: StateFlow<HlsPickerState?> = _hlsPicker.asStateFlow()
+
+    private val _availableUpdate = MutableStateFlow<UpdateInfo?>(null)
+    val availableUpdate: StateFlow<UpdateInfo?> = _availableUpdate.asStateFlow()
+
+    private val _isCheckingUpdate = MutableStateFlow(false)
+    val isCheckingUpdate: StateFlow<Boolean> = _isCheckingUpdate.asStateFlow()
+
+    private val _isSessionUnlocked = MutableStateFlow(false)
+    val isSessionUnlocked: StateFlow<Boolean> = _isSessionUnlocked.asStateFlow()
+
+    private val _pendingProtectedScreen = MutableStateFlow<AppScreen?>(null)
+    val pendingProtectedScreen: StateFlow<AppScreen?> = _pendingProtectedScreen.asStateFlow()
+
+    private val _pendingProtectedIncognito = MutableStateFlow(false)
+    val pendingProtectedIncognito: StateFlow<Boolean> = _pendingProtectedIncognito.asStateFlow()
+
+    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
     init {
+        restoreSessionTabs()
         viewModelScope.launch {
             settings.collect { s ->
                 adBlocker.globalEnabled = s.adBlockEnabled
@@ -66,7 +111,55 @@ class BrowserController(
                 webViewManager.httpsOnlyMode = s.httpsOnlyMode
                 webViewManager.defaultThreadCount = s.defaultThreadCount
                 webViewManager.updateForceDarkAll(s.forceDarkWebPages)
+                webViewManager.updateLiteModeAll(s.liteModeEnabled)
+                webViewManager.updateBackgroundAudioAll(s.backgroundAudioEnabled)
+                HttpClientProvider.setDohProvider(s.dohProvider)
+
+                if (s.backgroundAudioEnabled) {
+                    BackgroundAudioService.start(appContext, activeTab().title)
+                } else {
+                    BackgroundAudioService.stop(appContext)
+                }
             }
+        }
+        // Gentle non-blocking update check on startup
+        viewModelScope.launch {
+            checkForUpdates(silentIfUpToDate = true)
+        }
+    }
+
+    private fun restoreSessionTabs() {
+        viewModelScope.launch {
+            val saved = repository.loadSavedTabs()
+            if (saved.isNotEmpty() && _tabs.value.size == 1 && _tabs.value.first().isHomePage) {
+                val restoredTabs = saved.map { e ->
+                    BrowserTab(
+                        id = e.id,
+                        url = e.url,
+                        title = e.title,
+                        scrollY = e.scrollY,
+                        isDesktopMode = e.isDesktopMode,
+                        isSecure = e.url.startsWith("https://"),
+                        isHibernated = !e.isActive && e.url.isNotBlank(),
+                        lastActiveAt = e.lastActiveAt
+                    )
+                }
+                val activeId = saved.firstOrNull { it.isActive }?.id ?: restoredTabs.first().id
+                _tabs.value = restoredTabs
+                _activeTabId.value = activeId
+                refreshBookmarkState(activeTab().url)
+            }
+        }
+    }
+
+    private fun persistSessionAsync() {
+        val snapshotTabs = _tabs.value.map { tab ->
+            val scroll = webViewManager.currentScrollY(tab.id).takeIf { it > 0 } ?: tab.scrollY
+            tab.copy(scrollY = scroll)
+        }
+        val activeId = _activeTabId.value
+        viewModelScope.launch {
+            repository.saveSessionTabs(snapshotTabs, activeId)
         }
     }
 
@@ -76,7 +169,34 @@ class BrowserController(
     }
 
     fun navigateTo(screen: AppScreen) {
+        if (screen == AppScreen.DOWNLOADS && settings.value.appLockEnabled && !_isSessionUnlocked.value) {
+            _pendingProtectedScreen.value = screen
+            return
+        }
         _currentScreen.value = screen
+    }
+
+    fun markSessionUnlocked() {
+        _isSessionUnlocked.value = true
+        _pendingProtectedScreen.value?.let {
+            _pendingProtectedScreen.value = null
+            _currentScreen.value = it
+        }
+        if (_pendingProtectedIncognito.value) {
+            _pendingProtectedIncognito.value = false
+            openNewTab(incognito = true, bypassLock = true)
+        }
+    }
+
+    fun clearPendingUnlock() {
+        _pendingProtectedScreen.value = null
+        _pendingProtectedIncognito.value = false
+    }
+
+    fun relockOnBackground() {
+        if (settings.value.appLockEnabled) {
+            _isSessionUnlocked.value = false
+        }
     }
 
     fun openUrlOrSearch(rawInput: String, targetTabId: String = _activeTabId.value) {
@@ -89,20 +209,26 @@ class BrowserController(
                 isLoading = true,
                 progress = 10,
                 isSecure = resolved.startsWith("https://"),
-                detectedMedia = emptyList()
+                detectedMedia = emptyList(),
+                isHibernated = false,
+                scrollY = 0,
+                lastActiveAt = System.currentTimeMillis()
             )
         }
         webViewManager.loadUrl(targetTabId, resolved)
         _currentScreen.value = AppScreen.BROWSER
         refreshBookmarkState(resolved)
+        persistSessionAsync()
     }
 
-    fun openNewTab(url: String = "", incognito: Boolean = false) {
+    fun openNewTab(url: String = "", incognito: Boolean = false, bypassLock: Boolean = false) {
+        if (incognito && !bypassLock && settings.value.appLockEnabled && !_isSessionUnlocked.value) {
+            _pendingProtectedIncognito.value = true
+            return
+        }
         val resolvedUrl = if (url.isNotBlank()) {
             resolveInputToUrl(url, settings.value.searchEngine, settings.value.httpsOnlyMode)
-        } else {
-            ""
-        }
+        } else ""
         val tab = BrowserTab(
             url = resolvedUrl,
             title = if (resolvedUrl.isBlank()) {
@@ -117,26 +243,39 @@ class BrowserController(
         _currentScreen.value = AppScreen.BROWSER
         _isFindBarVisible.value = false
         refreshBookmarkState(resolvedUrl)
+        persistSessionAsync()
     }
 
     fun selectTab(tabId: String) {
         if (_tabs.value.any { it.id == tabId }) {
+            updateTab(tabId) { it.copy(isHibernated = false, lastActiveAt = System.currentTimeMillis()) }
             _activeTabId.value = tabId
             _currentScreen.value = AppScreen.BROWSER
             _isFindBarVisible.value = false
             refreshBookmarkState(activeTab().url)
+            persistSessionAsync()
+        }
+    }
+
+    fun switchTabRelative(delta: Int) {
+        val list = _tabs.value
+        if (list.size <= 1) return
+        val currentIdx = list.indexOfFirst { it.id == _activeTabId.value }.coerceAtLeast(0)
+        val nextIdx = (currentIdx + delta).coerceIn(0, list.lastIndex)
+        if (nextIdx != currentIdx) {
+            selectTab(list[nextIdx].id)
         }
     }
 
     fun closeTab(tabId: String) {
         val list = _tabs.value
         if (list.size == 1) {
-            // Reset last tab to clean home page
             webViewManager.destroyTab(tabId)
             val replacement = BrowserTab(isDesktopMode = settings.value.desktopModeDefault)
             _tabs.value = listOf(replacement)
             _activeTabId.value = replacement.id
             refreshBookmarkState("")
+            persistSessionAsync()
             return
         }
         val idx = list.indexOfFirst { it.id == tabId }
@@ -149,14 +288,13 @@ class BrowserController(
             _activeTabId.value = remaining[nextIdx].id
             refreshBookmarkState(remaining[nextIdx].url)
         }
+        persistSessionAsync()
     }
 
     fun closeAllIncognitoTabs() {
         val incognitoIds = _tabs.value.filter { it.isIncognito }.map { it.id }
         incognitoIds.forEach { closeTab(it) }
-        if (incognitoIds.isNotEmpty()) {
-            _messages.tryEmit("Private session cleared")
-        }
+        if (incognitoIds.isNotEmpty()) _messages.tryEmit("Private session cleared")
     }
 
     fun goHome() {
@@ -169,15 +307,21 @@ class BrowserController(
                 isLoading = false,
                 progress = 0,
                 isSecure = false,
-                detectedMedia = emptyList()
+                detectedMedia = emptyList(),
+                scrollY = 0
             )
         }
         _isFindBarVisible.value = false
         _currentScreen.value = AppScreen.BROWSER
         refreshBookmarkState("")
+        persistSessionAsync()
     }
 
     fun goBack(): Boolean {
+        if (_fullscreenVideo.value != null) {
+            exitFullscreenVideo()
+            return true
+        }
         if (_currentScreen.value != AppScreen.BROWSER) {
             _currentScreen.value = AppScreen.BROWSER
             return true
@@ -187,9 +331,7 @@ class BrowserController(
             return true
         }
         val tab = activeTab()
-        if (!tab.isHomePage && webViewManager.goBack(tab.id)) {
-            return true
-        }
+        if (!tab.isHomePage && webViewManager.goBack(tab.id)) return true
         if (!tab.isHomePage) {
             goHome()
             return true
@@ -197,9 +339,7 @@ class BrowserController(
         return false
     }
 
-    fun goForward() {
-        webViewManager.goForward(activeTab().id)
-    }
+    fun goForward() = webViewManager.goForward(activeTab().id)
 
     fun reloadOrStop() {
         val tab = activeTab()
@@ -218,6 +358,7 @@ class BrowserController(
         updateTab(tab.id) { it.copy(isDesktopMode = next) }
         webViewManager.setDesktopMode(tab.id, next, reload = !tab.isHomePage)
         _messages.tryEmit(if (next) "Desktop site enabled" else "Mobile site enabled")
+        persistSessionAsync()
     }
 
     fun toggleSiteAdBlock() {
@@ -225,14 +366,8 @@ class BrowserController(
         val host = AdBlocker.extractHost(tab.url) ?: return
         val currentlyAllowed = adBlocker.isSiteAllowlisted(host)
         adBlocker.setSiteAllowlisted(host, !currentlyAllowed)
-        if (!currentlyAllowed) {
-            _messages.tryEmit("Shield paused for $host")
-        } else {
-            _messages.tryEmit("Shield enabled for $host")
-        }
-        if (!tab.isHomePage) {
-            webViewManager.reload(tab.id)
-        }
+        _messages.tryEmit(if (!currentlyAllowed) "Shield paused for $host" else "Shield enabled for $host")
+        if (!tab.isHomePage) webViewManager.reload(tab.id)
     }
 
     fun isCurrentSiteAdBlockAllowed(): Boolean = adBlocker.isSiteAllowlisted(activeTab().url)
@@ -265,47 +400,178 @@ class BrowserController(
         }
     }
 
-    fun openFindInPage() {
-        _isFindBarVisible.value = true
-    }
+    fun openFindInPage() { _isFindBarVisible.value = true }
 
     fun closeFindInPage() {
         _isFindBarVisible.value = false
         webViewManager.clearFind(activeTab().id)
     }
 
-    fun searchInPage(query: String) {
-        webViewManager.findInPage(activeTab().id, query)
+    fun searchInPage(query: String) = webViewManager.findInPage(activeTab().id, query)
+    fun findNextMatch(forward: Boolean) = webViewManager.findNext(activeTab().id, forward)
+
+    // Fullscreen video helpers
+    fun exitFullscreenVideo() {
+        val current = _fullscreenVideo.value ?: return
+        _fullscreenVideo.value = null
+        runCatching { current.callback.onCustomViewHidden() }
     }
 
-    fun findNextMatch(forward: Boolean) {
-        webViewManager.findNext(activeTab().id, forward)
+    fun seekFullscreenVideo(deltaSeconds: Int) {
+        webViewManager.seekActiveVideo(activeTab().id, deltaSeconds)
     }
 
+    fun setFullscreenVideoSpeed(speed: Float) {
+        webViewManager.setActiveVideoSpeed(activeTab().id, speed)
+    }
+
+    // Media / HLS downloading
     fun downloadDetectedMedia(media: DetectedMedia) {
+        if (media.isHls) {
+            inspectAndOpenHlsPicker(media)
+            return
+        }
         val tab = activeTab()
-        val cookies = webViewManager.getCookiesForTab(tab.id, media.url)
+        val headers = buildSessionHeaders(tab, media.url, media.referer)
+        viewModelScope.launch {
+            runCatching {
+                downloadCoordinator.enqueue(
+                    DownloadRequest(
+                        url = media.url,
+                        suggestedFileName = media.fileName,
+                        mimeType = media.mimeType,
+                        contentLengthHint = media.contentLength,
+                        headers = headers,
+                        threadCount = settings.value.defaultThreadCount
+                    )
+                )
+            }.onSuccess { id ->
+                if (id != null) _messages.tryEmit("Turbo Download started: ${media.fileName}")
+            }.onFailure {
+                _messages.tryEmit(it.message ?: "Unable to start download")
+            }
+        }
+    }
+
+    private fun inspectAndOpenHlsPicker(media: DetectedMedia) {
+        val tab = activeTab()
+        val headers = buildSessionHeaders(tab, media.url, media.referer)
+        _hlsPicker.value = HlsPickerState(media, emptyList(), isLoading = true)
+        viewModelScope.launch {
+            runCatching {
+                hlsDownloader.fetchPlaylist(media.url, headers)
+            }.onSuccess { result ->
+                when (result) {
+                    is HlsPlaylistResult.Master -> {
+                        if (result.isEncrypted) {
+                            _hlsPicker.value = HlsPickerState(media, emptyList(), error = "Encrypted/DRM HLS streams cannot be downloaded")
+                        } else {
+                            _hlsPicker.value = HlsPickerState(media, result.variants, isLoading = false)
+                        }
+                    }
+                    is HlsPlaylistResult.Media -> {
+                        if (result.isEncrypted) {
+                            _hlsPicker.value = HlsPickerState(media, emptyList(), error = "Encrypted/DRM HLS streams cannot be downloaded")
+                        } else {
+                            _hlsPicker.value = null
+                            queueHlsVariant(media, media.url, "Default")
+                        }
+                    }
+                    is HlsPlaylistResult.Invalid -> {
+                        _hlsPicker.value = HlsPickerState(media, emptyList(), error = result.reason)
+                    }
+                }
+            }.onFailure { err ->
+                _hlsPicker.value = HlsPickerState(media, emptyList(), error = err.message ?: "Failed to parse HLS playlist")
+            }
+        }
+    }
+
+    fun queueHlsVariant(source: DetectedMedia, variantUrl: String, label: String) {
+        _hlsPicker.value = null
+        val tab = activeTab()
+        val headers = buildSessionHeaders(tab, variantUrl, source.referer)
+        val stem = source.fileName.substringBeforeLast('.').ifBlank { "stream" }
+        val fileName = "${stem}_${label}.ts"
+        viewModelScope.launch {
+            runCatching {
+                downloadCoordinator.enqueue(
+                    DownloadRequest(
+                        url = variantUrl,
+                        suggestedFileName = fileName,
+                        mimeType = "video/mp2t",
+                        headers = headers,
+                        threadCount = settings.value.defaultThreadCount,
+                        isHls = true
+                    )
+                )
+            }.onSuccess { id ->
+                if (id != null) _messages.tryEmit("HLS Download queued: $fileName")
+            }.onFailure {
+                _messages.tryEmit(it.message ?: "Failed to queue HLS download")
+            }
+        }
+    }
+
+    fun dismissHlsPicker() { _hlsPicker.value = null }
+
+    // Auto-Updater
+    fun checkForUpdates(silentIfUpToDate: Boolean = false) {
+        if (_isCheckingUpdate.value) return
+        _isCheckingUpdate.value = true
+        viewModelScope.launch {
+            AppUpdateManager.checkForUpdate(
+                apiUrl = settings.value.updateApiUrl,
+                installedVersionCode = BuildConfig.VERSION_CODE,
+                installedVersionName = BuildConfig.VERSION_NAME
+            ).onSuccess { info ->
+                _availableUpdate.value = info
+                if (info == null && !silentIfUpToDate) {
+                    _messages.tryEmit("You're on the latest version (v${BuildConfig.VERSION_NAME})")
+                }
+            }.onFailure { err ->
+                if (!silentIfUpToDate) {
+                    _messages.tryEmit(err.message ?: "Update check failed")
+                }
+            }
+            _isCheckingUpdate.value = false
+        }
+    }
+
+    fun dismissUpdateBanner() { _availableUpdate.value = null }
+
+    fun downloadUpdateApk(info: UpdateInfo) {
+        _availableUpdate.value = null
+        viewModelScope.launch {
+            runCatching {
+                downloadCoordinator.enqueue(
+                    DownloadRequest(
+                        url = info.apkUrl,
+                        suggestedFileName = "VelocityBrowser-${info.versionName}.apk",
+                        mimeType = "application/vnd.android.package-archive",
+                        threadCount = settings.value.defaultThreadCount
+                    ),
+                    forceDuplicate = true
+                )
+            }.onSuccess {
+                _currentScreen.value = AppScreen.DOWNLOADS
+                _messages.tryEmit("Downloading update v${info.versionName}… Tap Install when done!")
+            }.onFailure {
+                _messages.tryEmit(it.message ?: "Failed to download update")
+            }
+        }
+    }
+
+    private fun buildSessionHeaders(tab: BrowserTab, targetUrl: String, referer: String?): Map<String, String> {
+        val cookies = webViewManager.getCookiesForTab(tab.id, targetUrl)
         val headers = linkedMapOf<String, String>()
         if (!cookies.isNullOrBlank()) headers["Cookie"] = cookies
         val ua = webViewManager.getUserAgentForTab(tab.id)
             ?: if (tab.isDesktopMode) WebViewManager.DESKTOP_USER_AGENT else WebViewManager.MOBILE_USER_AGENT
         headers["User-Agent"] = ua
-        val ref = media.referer ?: tab.url.takeIf { it.startsWith("http") }
+        val ref = referer ?: tab.url.takeIf { it.startsWith("http") }
         if (!ref.isNullOrBlank()) headers["Referer"] = ref
-
-        viewModelScope.launch {
-            downloadCoordinator.enqueue(
-                DownloadRequest(
-                    url = media.url,
-                    suggestedFileName = media.fileName,
-                    mimeType = media.mimeType,
-                    contentLengthHint = media.contentLength,
-                    headers = headers,
-                    threadCount = settings.value.defaultThreadCount
-                )
-            )
-            _messages.tryEmit("Turbo Download started: ${media.fileName}")
-        }
+        return headers
     }
 
     // Settings updates
@@ -317,7 +583,16 @@ class BrowserController(
     fun setHttpsOnlyMode(enabled: Boolean) = viewModelScope.launch { preferences.setHttpsOnlyMode(enabled) }
     fun setForceDarkWebPages(enabled: Boolean) = viewModelScope.launch { preferences.setForceDarkWebPages(enabled) }
     fun setDesktopModeDefault(enabled: Boolean) = viewModelScope.launch { preferences.setDesktopModeDefault(enabled) }
+    fun setLiteModeEnabled(enabled: Boolean) = viewModelScope.launch { preferences.setLiteModeEnabled(enabled) }
+    fun setBackgroundAudioEnabled(enabled: Boolean) = viewModelScope.launch { preferences.setBackgroundAudioEnabled(enabled) }
+    fun setDohProvider(provider: DohProvider) = viewModelScope.launch { preferences.setDohProvider(provider) }
     fun setSearchEngine(engine: SearchEngine) = viewModelScope.launch { preferences.setSearchEngine(engine) }
+    fun setUpdateApiUrl(url: String) = viewModelScope.launch { preferences.setUpdateApiUrl(url) }
+    fun setAppLock(enabled: Boolean, pin: String? = null) = viewModelScope.launch {
+        val hash = pin?.takeIf { it.length >= 4 }?.let { SecurityLockManager.hashPin(it) }
+        preferences.setAppLock(enabled, hash)
+        if (!enabled) _isSessionUnlocked.value = true
+    }
 
     // WebViewCallbacks
     override fun onPageStarted(tabId: String, url: String) {
@@ -350,6 +625,7 @@ class BrowserController(
             viewModelScope.launch { repository.recordHistory(title, url) }
         }
         if (tabId == _activeTabId.value) refreshBookmarkState(url)
+        persistSessionAsync()
     }
 
     override fun onProgressChanged(tabId: String, progress: Int, canBack: Boolean, canForward: Boolean) {
@@ -373,48 +649,55 @@ class BrowserController(
 
     override fun onMediaDetected(tabId: String, media: DetectedMedia) {
         updateTab(tabId) { tab ->
-            if (tab.detectedMedia.any { it.url == media.url }) {
-                tab
-            } else {
-                tab.copy(detectedMedia = (listOf(media) + tab.detectedMedia).take(40))
-            }
+            if (tab.detectedMedia.any { it.url == media.url }) tab
+            else tab.copy(detectedMedia = (listOf(media) + tab.detectedMedia).take(40))
         }
     }
 
     override fun onDownloadRequested(tabId: String, request: DownloadRequest) {
         viewModelScope.launch {
-            downloadCoordinator.enqueue(request)
-            _messages.tryEmit("Turbo Download queued: ${request.suggestedFileName ?: "file"}")
+            runCatching {
+                downloadCoordinator.enqueue(request)
+            }.onSuccess { id ->
+                if (id != null) _messages.tryEmit("Turbo Download queued: ${request.suggestedFileName ?: "file"}")
+            }.onFailure {
+                _messages.tryEmit(it.message ?: "Unable to start download")
+            }
         }
     }
 
-    override fun onOpenNewTab(url: String, incognito: Boolean) {
-        openNewTab(url, incognito)
-    }
+    override fun onOpenNewTab(url: String, incognito: Boolean) = openNewTab(url, incognito, bypassLock = true)
 
     override fun onFindMatches(tabId: String, activeOrdinal: Int, count: Int) {
-        updateTab(tabId) {
-            it.copy(findActiveIndex = activeOrdinal, findTotalMatches = count)
-        }
+        updateTab(tabId) { it.copy(findActiveIndex = activeOrdinal, findTotalMatches = count) }
     }
 
     override fun onPopupBlockedMessage(tabId: String) {
-        _messages.tryEmit("Popup blocked")
+        _messages.tryEmit("Popunder / redirect blocked")
+    }
+
+    override fun onTabHibernated(tabId: String, scrollY: Int) {
+        updateTab(tabId) { it.copy(isHibernated = true, scrollY = scrollY, isLoading = false) }
+    }
+
+    override fun onShowFullscreenVideo(view: View, callback: WebChromeClient.CustomViewCallback) {
+        _fullscreenVideo.value = FullscreenVideoState(view, callback)
+    }
+
+    override fun onHideFullscreenVideo() {
+        _fullscreenVideo.value = null
     }
 
     private fun updateTab(tabId: String, transform: (BrowserTab) -> BrowserTab) {
-        _tabs.update { list ->
-            list.map { if (it.id == tabId) transform(it) else it }
-        }
+        _tabs.update { list -> list.map { if (it.id == tabId) transform(it) else it } }
     }
 
     private fun refreshBookmarkState(url: String) {
-        viewModelScope.launch {
-            _isCurrentBookmarked.value = repository.isBookmarked(url)
-        }
+        viewModelScope.launch { _isCurrentBookmarked.value = repository.isBookmarked(url) }
     }
 
     override fun onCleared() {
+        BackgroundAudioService.stop(appContext)
         webViewManager.destroyAll()
         super.onCleared()
     }
@@ -429,11 +712,7 @@ class BrowserController(
             }
             val looksLikeHost = !trimmed.contains(' ') &&
                 (trimmed.contains('.') || trimmed.equals("localhost", ignoreCase = true))
-            return if (looksLikeHost) {
-                "https://$trimmed"
-            } else {
-                engine.buildQueryUrl(trimmed)
-            }
+            return if (looksLikeHost) "https://$trimmed" else engine.buildQueryUrl(trimmed)
         }
     }
 }

@@ -5,6 +5,9 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
+val appVersionCode = (project.findProperty("velocityVersionCode") as? String)?.toIntOrNull() ?: 2
+val appVersionName = (project.findProperty("velocityVersionName") as? String)?.takeIf { it.isNotBlank() } ?: "2.0.0"
+
 android {
     namespace = "com.velocity.browser"
     compileSdk = 35
@@ -13,8 +16,8 @@ android {
         applicationId = "com.velocity.browser"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = appVersionCode
+        versionName = appVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -22,10 +25,22 @@ android {
         }
     }
 
+    // Shared deterministic keystore so local & GitHub Actions builds always share the exact
+    // same signature, enabling zero-reinstall updates without losing tabs/bookmarks/downloads.
+    signingConfigs {
+        create("velocity") {
+            storeFile = file("velocity-signing.keystore")
+            storePassword = System.getenv("VELOCITY_STORE_PASSWORD") ?: "velocitybrowser2026"
+            keyAlias = System.getenv("VELOCITY_KEY_ALIAS") ?: "velocity"
+            keyPassword = System.getenv("VELOCITY_KEY_PASSWORD") ?: "velocitybrowser2026"
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            signingConfig = signingConfigs.getByName("velocity")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -33,6 +48,7 @@ android {
         }
         debug {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("velocity")
             applicationIdSuffix = ""
         }
     }
@@ -76,6 +92,7 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     implementation("androidx.activity:activity-compose:1.9.3")
+    implementation("androidx.biometric:biometric:1.1.0")
 
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
@@ -93,9 +110,11 @@ dependencies {
     ksp("androidx.room:room-compiler:2.6.1")
 
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("com.squareup.okhttp3:okhttp-dnsoverhttps:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
 }

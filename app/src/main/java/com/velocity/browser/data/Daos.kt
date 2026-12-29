@@ -14,6 +14,9 @@ interface DownloadDao {
     @Query("SELECT * FROM downloads ORDER BY createdAt DESC")
     fun observeAllDownloads(): Flow<List<DownloadEntity>>
 
+    @Query("SELECT * FROM downloads")
+    suspend fun getAllDownloadsOnce(): List<DownloadEntity>
+
     @Query("SELECT * FROM downloads WHERE status IN ('QUEUED', 'PROBING', 'DOWNLOADING') ORDER BY createdAt DESC")
     fun observeActiveDownloads(): Flow<List<DownloadEntity>>
 
@@ -56,7 +59,31 @@ interface DownloadDao {
         """
         UPDATE downloads
         SET status = :status,
+            downloadedBytes = :downloadedBytes,
+            hlsCompletedSegments = :completedSegments,
+            hlsTotalSegments = :totalSegments,
+            speedBytesPerSec = :speedBytesPerSec,
+            errorMessage = NULL,
+            updatedAt = :updatedAt
+        WHERE id = :id
+        """
+    )
+    suspend fun updateHlsProgress(
+        id: Long,
+        status: String,
+        downloadedBytes: Long,
+        completedSegments: Int,
+        totalSegments: Int,
+        speedBytesPerSec: Long,
+        updatedAt: Long = System.currentTimeMillis()
+    )
+
+    @Query(
+        """
+        UPDATE downloads
+        SET status = :status,
             errorMessage = :errorMessage,
+            needsLinkRefresh = :needsLinkRefresh,
             speedBytesPerSec = 0,
             updatedAt = :updatedAt
         WHERE id = :id
@@ -66,6 +93,27 @@ interface DownloadDao {
         id: Long,
         status: String,
         errorMessage: String? = null,
+        needsLinkRefresh: Boolean = false,
+        updatedAt: Long = System.currentTimeMillis()
+    )
+
+    @Query(
+        """
+        UPDATE downloads
+        SET url = :newUrl,
+            finalUrl = :newUrl,
+            headersJson = :headersJson,
+            needsLinkRefresh = 0,
+            status = 'QUEUED',
+            errorMessage = NULL,
+            updatedAt = :updatedAt
+        WHERE id = :id
+        """
+    )
+    suspend fun refreshDownloadLink(
+        id: Long,
+        newUrl: String,
+        headersJson: String,
         updatedAt: Long = System.currentTimeMillis()
     )
 
@@ -106,6 +154,7 @@ interface DownloadDao {
             exportedUri = :exportedUri,
             localExportPath = :localExportPath,
             speedBytesPerSec = 0,
+            needsLinkRefresh = 0,
             errorMessage = NULL,
             completedAt = :completedAt,
             updatedAt = :completedAt
@@ -184,4 +233,24 @@ interface HistoryDao {
 
     @Query("DELETE FROM history")
     suspend fun clearAll()
+}
+
+@Dao
+interface TabDao {
+    @Query("SELECT * FROM open_tabs ORDER BY orderIndex ASC")
+    suspend fun getSavedTabs(): List<TabEntity>
+
+    @Query("DELETE FROM open_tabs")
+    suspend fun clearAll()
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(tabs: List<TabEntity>)
+
+    @Transaction
+    suspend fun replaceSession(tabs: List<TabEntity>) {
+        clearAll()
+        if (tabs.isNotEmpty()) {
+            insertAll(tabs)
+        }
+    }
 }

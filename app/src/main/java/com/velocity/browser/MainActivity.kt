@@ -1,32 +1,34 @@
 package com.velocity.browser
 
 import android.Manifest
+import android.app.PictureInPictureParams
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
-import androidx.activity.ComponentActivity
+import android.util.Rational
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
 import com.velocity.browser.browser.AppScreen
 import com.velocity.browser.browser.BrowserController
 import com.velocity.browser.downloader.DownloadViewModel
 import com.velocity.browser.ui.VelocityApp
 import com.velocity.browser.ui.theme.VelocityTheme
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
 
     private lateinit var browserController: BrowserController
     private lateinit var downloadViewModel: DownloadViewModel
 
     private val notificationPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { /* Gracefully continue regardless of choice */ }
+    ) { /* Gracefully continue */ }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -57,9 +59,24 @@ class MainActivity : ComponentActivity() {
                 }
                 VelocityApp(
                     browserController = browserController,
-                    downloadViewModel = downloadViewModel
+                    downloadViewModel = downloadViewModel,
+                    onEnterPip = { enterVideoPipMode() }
                 )
             }
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (browserController.fullscreenVideo.value != null) {
+            enterVideoPipMode()
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isInPictureInPictureMode && !browserController.settings.value.backgroundAudioEnabled) {
+            browserController.relockOnBackground()
         }
     }
 
@@ -67,6 +84,17 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleIncomingIntent(intent)
+    }
+
+    fun enterVideoPipMode() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+        ) {
+            val params = PictureInPictureParams.Builder()
+                .setAspectRatio(Rational(16, 9))
+                .build()
+            runCatching { enterPictureInPictureMode(params) }
+        }
     }
 
     private fun handleIncomingIntent(intent: Intent?) {

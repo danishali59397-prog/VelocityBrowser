@@ -35,6 +35,10 @@ data class DownloadEntity(
     val sha256Expected: String? = null,
     val sha256Actual: String? = null,
     val speedBytesPerSec: Long = 0L,
+    val isHls: Boolean = false,
+    val hlsTotalSegments: Int = 0,
+    val hlsCompletedSegments: Int = 0,
+    val needsLinkRefresh: Boolean = false,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
     val completedAt: Long? = null
@@ -90,4 +94,20 @@ data class HistoryEntity(
     val title: String,
     val url: String,
     val visitedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "open_tabs",
+    indices = [Index(value = ["orderIndex"])]
+)
+data class TabEntity(
+    @PrimaryKey
+    val id: String,
+    val url: String,
+    val title: String,
+    val scrollY: Int = 0,
+    val isDesktopMode: Boolean = false,
+    val isActive: Boolean = false,
+    val orderIndex: Int = 0,
+    val lastActiveAt: Long = System.currentTimeMillis()
 )

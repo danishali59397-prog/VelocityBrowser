@@ -60,8 +60,17 @@ class MediaSnifferTest {
         assertNull(MediaSniffer.inspectUrl("https://example.com/app.js", adBlocker = blocker))
         assertNull(MediaSniffer.inspectUrl("https://example.com/style.css", adBlocker = blocker))
         assertNull(MediaSniffer.inspectUrl("https://example.com/photo.jpg", adBlocker = blocker))
-        assertNull(MediaSniffer.inspectUrl("https://example.com/playlist.m3u8", adBlocker = blocker))
+        assertNull(MediaSniffer.inspectUrl("https://example.com/chunk_01.ts", adBlocker = blocker))
         assertNull(MediaSniffer.inspectUrl("https://doubleclick.net/video.mp4", adBlocker = blocker))
         assertNull(MediaSniffer.inspectUrl("data:video/mp4;base64,AAAA", adBlocker = blocker))
+    }
+
+    @Test
+    fun `detects HLS m3u8 playlists and extracts resolution hint`() {
+        val hls = MediaSniffer.inspectUrl("https://cdn.example.com/video/1080p/master.m3u8?token=abc")
+        assertNotNull(hls)
+        assertEquals(MediaCategory.HLS_STREAM, hls!!.category)
+        assertEquals("m3u8", hls.extension)
+        assertEquals("1080p", hls.resolutionHint)
     }
 }

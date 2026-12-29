@@ -32,7 +32,11 @@ class VelocityApplication : Application() {
         database = VelocityDatabase.getInstance(this)
         preferences = BrowserPreferences(this)
         adBlocker = AdBlocker()
-        browserRepository = BrowserRepository(database.bookmarkDao(), database.historyDao())
+        browserRepository = BrowserRepository(
+            bookmarkDao = database.bookmarkDao(),
+            historyDao = database.historyDao(),
+            tabDao = database.tabDao()
+        )
         downloadCoordinator = DownloadCoordinator(
             context = this,
             downloadDao = database.downloadDao(),

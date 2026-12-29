@@ -18,9 +18,11 @@ import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.BookmarkAdded
 import androidx.compose.material.icons.rounded.Bookmarks
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.DataSaverOn
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FindInPage
+import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
@@ -55,6 +57,8 @@ fun QuickMenuSheet(
     tab: BrowserTab,
     isBookmarked: Boolean,
     forceDarkEnabled: Boolean,
+    liteModeEnabled: Boolean,
+    backgroundAudioEnabled: Boolean,
     isSiteShieldPaused: Boolean,
     onDismiss: () -> Unit,
     onNewTab: () -> Unit,
@@ -66,6 +70,8 @@ fun QuickMenuSheet(
     onOpenFindInPage: () -> Unit,
     onToggleDesktop: () -> Unit,
     onToggleForceDark: () -> Unit,
+    onToggleLiteMode: () -> Unit,
+    onToggleBgAudio: () -> Unit,
     onToggleSiteShield: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
@@ -92,84 +98,33 @@ fun QuickMenuSheet(
             )
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                MenuTile(
-                    icon = Icons.Rounded.Add,
-                    label = "New Tab",
-                    modifier = Modifier.weight(1f),
-                    onClick = { onNewTab(); onDismiss() }
-                )
-                MenuTile(
-                    icon = Icons.Rounded.VisibilityOff,
-                    label = "Private",
-                    tint = IncognitoPurple,
-                    modifier = Modifier.weight(1f),
-                    onClick = { onNewPrivateTab(); onDismiss() }
-                )
-                MenuTile(
-                    icon = Icons.Rounded.Home,
-                    label = "Home",
-                    modifier = Modifier.weight(1f),
-                    onClick = { onGoHome(); onDismiss() }
-                )
-                MenuTile(
-                    icon = Icons.Rounded.Download,
-                    label = "Downloads",
-                    highlighted = true,
-                    modifier = Modifier.weight(1f),
-                    onClick = { onOpenDownloads(); onDismiss() }
-                )
+                MenuTile(Icons.Rounded.Add, "New Tab", Modifier.weight(1f)) { onNewTab(); onDismiss() }
+                MenuTile(Icons.Rounded.VisibilityOff, "Private", Modifier.weight(1f), tint = IncognitoPurple) { onNewPrivateTab(); onDismiss() }
+                MenuTile(Icons.Rounded.Home, "Home", Modifier.weight(1f)) { onGoHome(); onDismiss() }
+                MenuTile(Icons.Rounded.Download, "Downloads", Modifier.weight(1f), highlighted = true) { onOpenDownloads(); onDismiss() }
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 MenuTile(
                     icon = if (isBookmarked) Icons.Rounded.BookmarkAdded else Icons.Rounded.BookmarkAdd,
                     label = if (isBookmarked) "Saved" else "Bookmark",
-                    highlighted = isBookmarked,
                     modifier = Modifier.weight(1f),
-                    onClick = { onToggleBookmark(); onDismiss() }
-                )
-                MenuTile(
-                    icon = Icons.Rounded.Bookmarks,
-                    label = "Library",
-                    modifier = Modifier.weight(1f),
-                    onClick = { onOpenBookmarksHistory(); onDismiss() }
-                )
-                MenuTile(
-                    icon = Icons.Rounded.FindInPage,
-                    label = "Find",
-                    modifier = Modifier.weight(1f),
-                    onClick = { onOpenFindInPage(); onDismiss() }
-                )
-                MenuTile(
-                    icon = Icons.Rounded.DesktopWindows,
-                    label = if (tab.isDesktopMode) "Desktop On" else "Desktop",
-                    highlighted = tab.isDesktopMode,
-                    modifier = Modifier.weight(1f),
-                    onClick = { onToggleDesktop(); onDismiss() }
-                )
+                    highlighted = isBookmarked
+                ) { onToggleBookmark(); onDismiss() }
+                MenuTile(Icons.Rounded.Bookmarks, "Library", Modifier.weight(1f)) { onOpenBookmarksHistory(); onDismiss() }
+                MenuTile(Icons.Rounded.FindInPage, "Find", Modifier.weight(1f)) { onOpenFindInPage(); onDismiss() }
+                MenuTile(Icons.Rounded.DesktopWindows, if (tab.isDesktopMode) "Desktop On" else "Desktop", Modifier.weight(1f), highlighted = tab.isDesktopMode) { onToggleDesktop(); onDismiss() }
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                MenuTile(
-                    icon = Icons.Rounded.DarkMode,
-                    label = if (forceDarkEnabled) "Dark On" else "Force Dark",
-                    highlighted = forceDarkEnabled,
-                    modifier = Modifier.weight(1f),
-                    onClick = { onToggleForceDark(); onDismiss() }
-                )
-                MenuTile(
-                    icon = Icons.Rounded.Shield,
-                    label = if (isSiteShieldPaused) "Shield Off" else "Shield (${tab.blockedCount})",
-                    highlighted = !isSiteShieldPaused,
-                    modifier = Modifier.weight(1f),
-                    onClick = { onToggleSiteShield(); onDismiss() }
-                )
-                MenuTile(
-                    icon = Icons.Rounded.Settings,
-                    label = "Settings",
-                    modifier = Modifier.weight(1f),
-                    onClick = { onOpenSettings(); onDismiss() }
-                )
+                MenuTile(Icons.Rounded.DarkMode, if (forceDarkEnabled) "Dark On" else "Dark", Modifier.weight(1f), highlighted = forceDarkEnabled) { onToggleForceDark(); onDismiss() }
+                MenuTile(Icons.Rounded.DataSaverOn, if (liteModeEnabled) "Lite On" else "Lite Mode", Modifier.weight(1f), highlighted = liteModeEnabled) { onToggleLiteMode(); onDismiss() }
+                MenuTile(Icons.Rounded.Headphones, if (backgroundAudioEnabled) "Audio On" else "Bg Audio", Modifier.weight(1f), highlighted = backgroundAudioEnabled) { onToggleBgAudio(); onDismiss() }
+                MenuTile(Icons.Rounded.Shield, if (isSiteShieldPaused) "Off" else "Shield ${tab.blockedCount}", Modifier.weight(1f), highlighted = !isSiteShieldPaused) { onToggleSiteShield(); onDismiss() }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                MenuTile(Icons.Rounded.Settings, "Settings", Modifier.weight(1f)) { onOpenSettings(); onDismiss() }
             }
         }
     }
@@ -194,16 +149,11 @@ private fun MenuTile(
                 shape = RoundedCornerShape(14.dp)
             )
             .clickable { onClick() }
-            .padding(vertical = 12.dp, horizontal = 6.dp),
+            .padding(vertical = 11.dp, horizontal = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = tint,
-            modifier = Modifier.size(22.dp)
-        )
-        Spacer(modifier = Modifier.height(6.dp))
+        Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(21.dp))
+        Spacer(modifier = Modifier.height(5.dp))
         Text(
             text = label,
             color = if (highlighted) ElectricCyan else TextSecondary,

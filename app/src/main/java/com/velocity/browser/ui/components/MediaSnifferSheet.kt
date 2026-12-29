@@ -17,12 +17,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.FolderZip
-import androidx.compose.material.icons.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Stream
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -76,12 +77,7 @@ fun MediaSnifferSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Bolt,
-                    contentDescription = null,
-                    tint = ElectricCyan,
-                    modifier = Modifier.size(22.dp)
-                )
+                Icon(Icons.Rounded.Bolt, null, tint = ElectricCyan, modifier = Modifier.size(22.dp))
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = "Detected Media (${mediaList.size})",
@@ -110,11 +106,12 @@ fun MediaSnifferSheet(
                 items(mediaList, key = { it.url }) { media ->
                     val icon = when (media.category) {
                         MediaCategory.VIDEO -> Icons.Rounded.VideoLibrary
+                        MediaCategory.HLS_STREAM -> Icons.Rounded.Stream
                         MediaCategory.AUDIO -> Icons.Rounded.MusicNote
                         MediaCategory.APK -> Icons.Rounded.Android
                         MediaCategory.ARCHIVE -> Icons.Rounded.FolderZip
                         MediaCategory.DOCUMENT -> Icons.Rounded.Description
-                        MediaCategory.OTHER -> Icons.Rounded.InsertDriveFile
+                        MediaCategory.OTHER -> Icons.AutoMirrored.Rounded.InsertDriveFile
                     }
                     Row(
                         modifier = Modifier
@@ -136,12 +133,7 @@ fun MediaSnifferSheet(
                                 .background(CyanGlow),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(
-                                imageVector = icon,
-                                contentDescription = media.category.label,
-                                tint = ElectricCyan,
-                                modifier = Modifier.size(22.dp)
-                            )
+                            Icon(icon, contentDescription = media.category.label, tint = ElectricCyan, modifier = Modifier.size(22.dp))
                         }
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
@@ -156,7 +148,11 @@ fun MediaSnifferSheet(
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
                                 text = buildString {
-                                    append(media.extension.uppercase())
+                                    append(if (media.isHls) "HLS" else media.extension.uppercase())
+                                    if (!media.resolutionHint.isNullOrBlank()) {
+                                        append(" • ")
+                                        append(media.resolutionHint)
+                                    }
                                     append(" • ")
                                     append(media.category.label)
                                     if (media.contentLength > 0L) {
@@ -181,7 +177,7 @@ fun MediaSnifferSheet(
                             shape = RoundedCornerShape(10.dp)
                         ) {
                             Text(
-                                text = "Turbo",
+                                text = if (media.isHls) "Quality" else "Turbo",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
                             )

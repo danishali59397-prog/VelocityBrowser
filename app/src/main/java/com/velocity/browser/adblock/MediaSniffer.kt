@@ -1,11 +1,13 @@
 package com.velocity.browser.adblock
 
+import androidx.compose.runtime.Immutable
 import com.velocity.browser.downloader.DownloadUtils
 import java.net.URI
 import java.util.Locale
 
 enum class MediaCategory(val label: String) {
     VIDEO("Video"),
+    HLS_STREAM("HLS Stream"),
     AUDIO("Audio"),
     APK("APK"),
     ARCHIVE("Archive"),
@@ -13,6 +15,7 @@ enum class MediaCategory(val label: String) {
     OTHER("File")
 }
 
+@Immutable
 data class DetectedMedia(
     val url: String,
     val fileName: String,
@@ -21,17 +24,20 @@ data class DetectedMedia(
     val mimeType: String,
     val contentLength: Long = -1L,
     val referer: String? = null,
+    val isHls: Boolean = false,
+    val resolutionHint: String? = null,
     val detectedAt: Long = System.currentTimeMillis()
 )
 
 /**
- * Passively inspects network requests, MIME headers, and DOM links for direct downloadable media/files.
+ * Passively inspects network requests, MIME headers, and DOM links for direct downloadable media/files
+ * and non-DRM HLS (.m3u8) playlists.
  */
 object MediaSniffer {
 
     val SUPPORTED_EXTENSIONS: Set<String> = hashSetOf(
-        // Video
-        "mp4", "mkv", "webm", "mov", "avi", "flv", "m4v", "3gp", "wmv", "mpg", "mpeg",
+        // Video & HLS
+        "mp4", "mkv", "webm", "mov", "avi", "flv", "m4v", "3gp", "wmv", "mpg", "mpeg", "m3u8",
         // Audio
         "mp3", "m4a", "flac", "wav", "ogg", "aac", "opus", "wma",
         // Android packages
@@ -51,6 +57,8 @@ object MediaSniffer {
     private val DIRECT_MIME_PREFIXES: List<String> = listOf(
         "video/",
         "audio/",
+        "application/vnd.apple.mpegurl",
+        "application/x-mpegurl",
         "application/vnd.android.package-archive",
         "application/zip",
         "application/x-rar-compressed",
@@ -77,45 +85,51 @@ object MediaSniffer {
         if (!lower.startsWith("http://") && !lower.startsWith("https://")) return null
 
         if (adBlocker != null && adBlocker.isAdDomain(trimmed)) return null
-
-        // Avoid tiny tracking pixels or preview beacons
         if (lower.contains("pixel") && contentLengthHint in 0..4096) return null
         if (lower.contains("favicon") || lower.contains("sprite")) return null
 
-        // Exclude HLS/DASH manifest/tiny segment spam from direct file downloads
+        // Exclude individual .ts segment spam and DASH manifests
         val pathExt = extractExtensionFromUrl(trimmed)
         if (pathExt in IGNORED_EXTENSIONS) return null
-        if (pathExt == "m3u8" || pathExt == "mpd" || pathExt == "ts") return null
+        if (pathExt == "mpd" || pathExt == "ts") return null
 
         val queryFileName = extractFilenameFromQuery(trimmed)
         val queryExt = queryFileName?.let { DownloadUtils.extractFileExtension(it) }?.lowercase(Locale.ROOT)
 
         val cleanMime = mimeTypeHint?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)
+        val isHlsMime = cleanMime == "application/vnd.apple.mpegurl" || cleanMime == "application/x-mpegurl"
         val mimeMatches = cleanMime != null && DIRECT_MIME_PREFIXES.any { cleanMime.startsWith(it) }
 
         val effectiveExt = when {
             pathExt != null && pathExt in SUPPORTED_EXTENSIONS -> pathExt
             queryExt != null && queryExt in SUPPORTED_EXTENSIONS -> queryExt
+            isHlsMime -> "m3u8"
             mimeMatches -> extensionForMime(cleanMime!!)
             else -> return null
         }
 
+        val isHls = effectiveExt == "m3u8" || isHlsMime
         val rawName = when {
             !queryFileName.isNullOrBlank() -> queryFileName
             else -> extractFileNameFromPath(trimmed, effectiveExt)
         }
         val safeName = DownloadUtils.sanitizeFilename(rawName, "download.$effectiveExt")
-        val resolvedMime = cleanMime?.takeIf { it.isNotBlank() && it != "application/octet-stream" }
-            ?: DownloadUtils.guessMimeType(safeName)
+        val resolvedMime = when {
+            isHls -> "application/vnd.apple.mpegurl"
+            cleanMime != null && cleanMime.isNotBlank() && cleanMime != "application/octet-stream" -> cleanMime
+            else -> DownloadUtils.guessMimeType(safeName)
+        }
 
         return DetectedMedia(
             url = trimmed,
             fileName = safeName,
             extension = effectiveExt,
-            category = categorize(effectiveExt, resolvedMime),
+            category = if (isHls) MediaCategory.HLS_STREAM else categorize(effectiveExt, resolvedMime),
             mimeType = resolvedMime,
             contentLength = contentLengthHint,
-            referer = referer
+            referer = referer,
+            isHls = isHls,
+            resolutionHint = extractResolutionHint(trimmed)
         )
     }
 
@@ -135,6 +149,11 @@ object MediaSniffer {
             if (!segment.contains('.')) return null
             segment.substringAfterLast('.').lowercase(Locale.ROOT).takeIf { it.length in 1..6 }
         }
+    }
+
+    private fun extractResolutionHint(url: String): String? {
+        val match = Regex("(?<!\\d)(2160|1440|1080|720|480|360)p?(?!\\d)", RegexOption.IGNORE_CASE).find(url)
+        return match?.groupValues?.get(1)?.let { "${it}p" }
     }
 
     private fun extractFilenameFromQuery(url: String): String? {
@@ -198,6 +217,7 @@ object MediaSniffer {
     }
 
     private fun categorize(ext: String, mime: String): MediaCategory = when {
+        ext == "m3u8" -> MediaCategory.HLS_STREAM
         ext in setOf("mp4", "mkv", "webm", "mov", "avi", "flv", "m4v", "3gp", "wmv", "mpg", "mpeg") ||
             mime.startsWith("video/") -> MediaCategory.VIDEO
         ext in setOf("mp3", "m4a", "flac", "wav", "ogg", "aac", "opus", "wma") ||

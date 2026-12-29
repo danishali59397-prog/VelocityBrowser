@@ -1,6 +1,8 @@
 package com.velocity.browser.browser
 
+import androidx.compose.runtime.Immutable
 import com.velocity.browser.adblock.DetectedMedia
+import com.velocity.browser.downloader.DohProvider
 import com.velocity.browser.downloader.DownloadRequest
 import java.util.UUID
 
@@ -42,6 +44,7 @@ enum class AppScreen {
     SETTINGS
 }
 
+@Immutable
 data class BrowserTab(
     val id: String = UUID.randomUUID().toString(),
     val url: String = "",
@@ -56,7 +59,10 @@ data class BrowserTab(
     val blockedCount: Int = 0,
     val detectedMedia: List<DetectedMedia> = emptyList(),
     val findActiveIndex: Int = 0,
-    val findTotalMatches: Int = 0
+    val findTotalMatches: Int = 0,
+    val scrollY: Int = 0,
+    val isHibernated: Boolean = false,
+    val lastActiveAt: Long = System.currentTimeMillis()
 ) {
     val isHomePage: Boolean
         get() = url.isBlank() || url == "about:blank" || url == HOME_URL
@@ -66,6 +72,7 @@ data class BrowserTab(
     }
 }
 
+@Immutable
 data class BrowserSettings(
     val defaultThreadCount: Int = DownloadRequest.DEFAULT_THREAD_COUNT,
     val maxConcurrentDownloads: Int = 3,
@@ -75,9 +82,16 @@ data class BrowserSettings(
     val httpsOnlyMode: Boolean = true,
     val forceDarkWebPages: Boolean = true,
     val desktopModeDefault: Boolean = false,
-    val searchEngine: SearchEngine = SearchEngine.GOOGLE
+    val liteModeEnabled: Boolean = false,
+    val backgroundAudioEnabled: Boolean = false,
+    val dohProvider: DohProvider = DohProvider.OFF,
+    val searchEngine: SearchEngine = SearchEngine.GOOGLE,
+    val updateApiUrl: String = AppUpdateManager.DEFAULT_RELEASE_API_URL,
+    val appLockEnabled: Boolean = false,
+    val appLockPinHash: String? = null
 )
 
+@Immutable
 data class SpeedDialItem(
     val title: String,
     val url: String,

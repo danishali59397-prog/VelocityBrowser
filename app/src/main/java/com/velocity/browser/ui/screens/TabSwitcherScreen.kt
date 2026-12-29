@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AcUnit
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteSweep
@@ -64,13 +65,13 @@ fun TabSwitcherScreen(
     modifier: Modifier = Modifier
 ) {
     val hasIncognito = tabs.any { it.isIncognito }
+    val hibernatedCount = tabs.count { it.isHibernated }
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(OledBlack)
     ) {
-        // Header
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -81,20 +82,15 @@ fun TabSwitcherScreen(
             IconButton(onClick = onBack) {
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = TextPrimary)
             }
-            Text(
-                text = "Tabs (${tabs.size})",
-                color = TextPrimary,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.weight(1f)
-            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Tabs (${tabs.size})", color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                if (hibernatedCount > 0) {
+                    Text("$hibernatedCount hibernated to save RAM", color = ElectricCyan, fontSize = 11.sp)
+                }
+            }
             if (hasIncognito) {
                 IconButton(onClick = onClearIncognito) {
-                    Icon(
-                        imageVector = Icons.Rounded.DeleteSweep,
-                        contentDescription = "Clear Private Tabs",
-                        tint = IncognitoPurple
-                    )
+                    Icon(Icons.Rounded.DeleteSweep, "Clear Private Tabs", tint = IncognitoPurple)
                 }
             }
         }
@@ -124,10 +120,7 @@ fun TabSwitcherScreen(
                         .clickable { onSelectTab(tab.id) }
                         .padding(10.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                         Icon(
                             imageVector = if (tab.isIncognito) Icons.Rounded.VisibilityOff else Icons.Rounded.Language,
                             contentDescription = null,
@@ -144,16 +137,8 @@ fun TabSwitcherScreen(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
-                        IconButton(
-                            onClick = { onCloseTab(tab.id) },
-                            modifier = Modifier.size(24.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "Close Tab",
-                                tint = TextSecondary,
-                                modifier = Modifier.size(16.dp)
-                            )
+                        IconButton(onClick = { onCloseTab(tab.id) }, modifier = Modifier.size(24.dp)) {
+                            Icon(Icons.Rounded.Close, "Close Tab", tint = TextSecondary, modifier = Modifier.size(16.dp))
                         }
                     }
 
@@ -167,21 +152,22 @@ fun TabSwitcherScreen(
                             .padding(10.dp),
                         contentAlignment = Alignment.BottomStart
                     ) {
+                        if (tab.isHibernated) {
+                            Row(
+                                modifier = Modifier.align(Alignment.TopEnd),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Rounded.AcUnit, "Hibernated", tint = ElectricCyan, modifier = Modifier.size(12.dp))
+                                Spacer(modifier = Modifier.width(3.dp))
+                                Text("Frozen", color = ElectricCyan, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
                         Column {
                             if (tab.isDesktopMode) {
-                                Text(
-                                    text = "DESKTOP",
-                                    color = accent,
-                                    fontSize = 9.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
+                                Text("DESKTOP", color = accent, fontSize = 9.sp, fontWeight = FontWeight.Bold)
                             }
                             Text(
-                                text = if (tab.isHomePage) {
-                                    "Speed Dial"
-                                } else {
-                                    AdBlocker.extractHost(tab.url) ?: tab.url
-                                },
+                                text = if (tab.isHomePage) "Speed Dial" else AdBlocker.extractHost(tab.url) ?: tab.url,
                                 color = TextSecondary,
                                 fontSize = 11.sp,
                                 maxLines = 2,
@@ -193,7 +179,6 @@ fun TabSwitcherScreen(
             }
         }
 
-        // Bottom Controls
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -204,10 +189,7 @@ fun TabSwitcherScreen(
             Button(
                 onClick = onNewIncognitoTab,
                 modifier = Modifier.weight(1f),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = IncognitoSurface,
-                    contentColor = IncognitoPurple
-                ),
+                colors = ButtonDefaults.buttonColors(containerColor = IncognitoSurface, contentColor = IncognitoPurple),
                 shape = RoundedCornerShape(14.dp)
             ) {
                 Icon(Icons.Rounded.VisibilityOff, null, modifier = Modifier.size(18.dp))
@@ -217,10 +199,7 @@ fun TabSwitcherScreen(
             Button(
                 onClick = onNewTab,
                 modifier = Modifier.weight(1f),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = ElectricCyan,
-                    contentColor = OledBlack
-                ),
+                colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = OledBlack),
                 shape = RoundedCornerShape(14.dp)
             ) {
                 Icon(Icons.Rounded.Add, null, modifier = Modifier.size(18.dp))

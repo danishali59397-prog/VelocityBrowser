@@ -1,19 +1,25 @@
-# Velocity Browser
+# Velocity Browser v2.0
 
-Ultra-fast, OLED dark, download-focused Android browser (`com.velocity.browser`) built with Kotlin, Jetpack Compose (Material 3), Coroutines/Flow, Room DB, OkHttp 4, and AndroidX WebKit.
+Ultra-fast, lag-free, OLED dark, download-focused Android browser (`com.velocity.browser`) built with Kotlin, Jetpack Compose (Material 3), Coroutines/Flow, Room DB, OkHttp 4 (`okhttp-dnsoverhttps`), BiometricPrompt, and AndroidX WebKit.
 
 ## Highlights
-- **One-Handed OLED UI:** `#0A0D14` background, `#131A26` surfaces, `#00E5FF` electric cyan accent, bottom address/navigation bar, live download speed pill, tab counter badge, and Speed Dial home screen.
-- **Segmented Multi-Stream Download Engine (`SegmentedDownloadEngine`):**
-  - WebView session passthrough (Cookies, `User-Agent`, `Referer`) to OkHttp.
-  - Pre-flight `HEAD` probe with automatic `GET Range: bytes=0-0` fallback.
-  - Direct `RandomAccessFile` / `FileChannel` parallel byte-range writing (1–16 threads, default 8) with zero post-download merging.
-  - Shared OkHttp connection pool (HTTP/2 + keep-alive), 256 KB I/O buffers, exponential backoff retry, dynamic work-stealing, and stall recovery.
-  - Room-persisted chunk offsets for zero-loss pause & resume across restarts and network switches.
-  - Unthrottled `DownloadForegroundService` (`dataSync`) with partial `WakeLock` + `WifiLock` and live speed/ETA/action notification.
-  - Scoped Storage export to `Downloads/VelocityBrowser/` via MediaStore (Android 10+) with 1-tap Open, Share, APK Install (`FileProvider`), and SHA-256 verification.
-- **Smart Browser Features:** Multi-tab grid, isolated Incognito tabs (`ProfileStore` multi-profile when supported), Desktop Site toggle, Force Dark web pages, Pull-to-Refresh, Bookmarks, History, Find-in-Page, Search Engine switcher (Google, DuckDuckGo).
-- **Fast Shield & Media Sniffer:** In-memory `HashSet` ad/tracker/popup blocker with per-site toggle and HTTPS-Only mode, plus passive direct media/file sniffer with floating cyan badge and 1-tap Turbo Download bottom sheet.
+- **Zero-Reinstall Updates & Deterministic Signing:**
+  - Committed reusable keystore `app/velocity-signing.keystore` wired into both `debug` and `release` `signingConfigs` so every local & CI APK shares the exact same certificate.
+  - Built-in `AppUpdateManager` checks `https://api.github.com/repos/danishali59397-prog/VelocityBrowser/releases/latest` (configurable in Settings), downloads new APKs via our own engine, and installs over the existing app via `FileProvider`.
+  - Real Room `MIGRATION_1_2` preserves all bookmarks, history, tabs, and downloads across updates.
+- **Next-Gen Download Engine (`SegmentedDownloadEngine` + `HlsDownloader`):**
+  - Toggleable DNS-over-HTTPS (`Cloudflare 1.1.1.1` / `Google 8.8.8.8`) + HTTP/2 + shared Keep-Alive connection pool.
+  - WebView session passthrough (Cookies, `User-Agent`, `Referer`) + `HEAD` → `GET Range: bytes=0-0` probe + `StatFs` storage space guard.
+  - Direct `RandomAccessFile` / `FileChannel` multi-chunk writing (1–16 threads, default 8) with dynamic work-stealing and zero post-download merging.
+  - Pure-Kotlin non-DRM HLS (`.m3u8`) master/media downloader with quality picker, parallel `.ts` fetching, retry/resume, and sequential concatenation (zero native FFmpeg).
+  - Download deduplication guard ("Resume / Open Existing / Download Again"), expired-link (`403`/`410`) **Refresh Link** recovery preserving exact byte offsets, seamless network-switch (`Wi-Fi ↔ Mobile`) restart, batch pause/resume, SHA-256 verifier, and unthrottled `DownloadForegroundService` (`WakeLock` + `WifiLock`).
+- **Butter-Smooth Browser & Media Experience:**
+  - Smart Tab Hibernation (keeps up to 3 hot WebViews in RAM, freezes background tabs with scroll offset & restores on tap).
+  - Crash-proof tab session recovery persisted in Room DB (`open_tabs`).
+  - One-handed OLED bottom bar with swipe left/right tab switching, swipe up for tab grid, and **Lite / Data Saver Mode**.
+  - Aggressive anti-popunder & fake-redirect shield (`intent://`, `market://`, unsolicited `window.open`).
+  - Fullscreen HTML5 video with PiP, gesture controls (left swipe brightness, right swipe volume, horizontal drag / double-tap seek, long-press 2x speed), and **Background Audio Play** foreground service.
+  - Optional Biometric / 4-digit PIN lock for Incognito tabs & Downloads.
 
 ## Build & Test
 ```bash
@@ -21,4 +27,4 @@ Ultra-fast, OLED dark, download-focused Android browser (`com.velocity.browser`)
 ```
 
 ## CI/CD
-Every push to `main` runs unit tests, builds `app-debug.apk`, and publishes it directly to the rolling [`latest-debug`](../../releases/tag/latest-debug) GitHub Release (avoiding Actions artifact storage quotas).
+Every push to `main` runs unit tests, builds the consistently signed `app-debug.apk` with monotonic `versionCode`, and publishes it directly to the rolling [`latest`](../../releases/tag/latest) GitHub Release (no `actions/upload-artifact`).

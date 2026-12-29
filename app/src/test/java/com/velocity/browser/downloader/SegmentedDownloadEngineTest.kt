@@ -238,6 +238,82 @@ class SegmentedDownloadEngineTest {
         assertArrayEquals(payload, target.readBytes())
     }
 
+    @Test
+    fun `expired link returns ExpiredLinkException and url swap resumes exact offset`() = runBlocking {
+        val payload = ByteArray(512 * 1024) { ((it * 19) % 251).toByte() }
+        val target = File(tempDir, "expiring.part")
+        val savedPrefix = 200 * 1024
+        RandomAccessFile(target, "rw").use { raf ->
+            raf.setLength(payload.size.toLong())
+            raf.write(payload, 0, savedPrefix)
+        }
+
+        val requestedFreshRanges = CopyOnWriteArrayList<String>()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.path == "/expired-file") {
+                    return MockResponse().setResponseCode(403)
+                }
+                val range = request.getHeader("Range") ?: return MockResponse().setResponseCode(400)
+                requestedFreshRanges.add(range)
+                val (start, end) = parseRange(range, payload.size)
+                val slice = payload.copyOfRange(start, end + 1)
+                return MockResponse()
+                    .setResponseCode(206)
+                    .addHeader("Content-Range", "bytes $start-$end/${payload.size}")
+                    .setBody(Buffer().write(slice))
+            }
+        }
+
+        val engine = SegmentedDownloadEngine(
+            client = OkHttpClient(),
+            probeClient = OkHttpClient(),
+            minChunkSizeBytes = 64 * 1024,
+            minWorkStealBytes = 10 * 1024 * 1024
+        )
+        val savedChunk = listOf(
+            ChunkRange(0, 0L, payload.size - 1L, downloadedBytes = savedPrefix.toLong(), state = ChunkState.PAUSED)
+        )
+
+        var caughtExpired: ExpiredLinkException? = null
+        try {
+            engine.download(
+                url = server.url("/expired-file").toString(),
+                tempFile = target,
+                requestedThreads = 1,
+                existingProbe = ProbeResult(
+                    finalUrl = server.url("/expired-file").toString(),
+                    contentLength = payload.size.toLong(),
+                    supportsRanges = true,
+                    fileName = "expiring.bin",
+                    mimeType = "application/octet-stream"
+                ),
+                existingChunks = savedChunk
+            )
+        } catch (e: ExpiredLinkException) {
+            caughtExpired = e
+        }
+        assertEquals(403, caughtExpired?.httpCode)
+
+        // Now swap URL to refreshed endpoint and resume from exact saved byte offset
+        val resumed = engine.download(
+            url = server.url("/fresh-file").toString(),
+            tempFile = target,
+            requestedThreads = 1,
+            existingProbe = ProbeResult(
+                finalUrl = server.url("/fresh-file").toString(),
+                contentLength = payload.size.toLong(),
+                supportsRanges = true,
+                fileName = "expiring.bin",
+                mimeType = "application/octet-stream"
+            ),
+            existingChunks = savedChunk
+        )
+        assertEquals(payload.size.toLong(), resumed.finalBytes)
+        assertTrue(requestedFreshRanges.contains("bytes=$savedPrefix-${payload.size - 1}"))
+        assertArrayEquals(payload, target.readBytes())
+    }
+
     private fun parseRange(header: String, totalLength: Int): Pair<Int, Int> {
         val spec = header.removePrefix("bytes=").trim()
         val parts = spec.split('-')

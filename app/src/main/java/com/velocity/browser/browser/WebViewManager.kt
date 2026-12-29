@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.Message
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
@@ -28,6 +29,23 @@ import com.velocity.browser.downloader.DownloadRequest
 import java.io.ByteArrayInputStream
 import java.util.concurrent.ConcurrentHashMap
 
+/**
+ * Custom WebView subclass supporting Background Audio Play by keeping rendering visibility active
+ * when the screen turns off or app backgrounds while audio playback mode is enabled.
+ */
+class VelocityWebView(context: Context) : WebView(context) {
+    @Volatile
+    var keepAudioAliveInBackground: Boolean = false
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        if (keepAudioAliveInBackground && visibility != View.VISIBLE) {
+            super.onWindowVisibilityChanged(View.VISIBLE)
+        } else {
+            super.onWindowVisibilityChanged(visibility)
+        }
+    }
+}
+
 interface WebViewCallbacks {
     fun onPageStarted(tabId: String, url: String)
     fun onPageFinished(tabId: String, url: String, title: String, canBack: Boolean, canForward: Boolean)
@@ -39,27 +57,43 @@ interface WebViewCallbacks {
     fun onOpenNewTab(url: String, incognito: Boolean)
     fun onFindMatches(tabId: String, activeOrdinal: Int, count: Int)
     fun onPopupBlockedMessage(tabId: String)
+    fun onTabHibernated(tabId: String, scrollY: Int)
+    fun onShowFullscreenVideo(view: View, callback: WebChromeClient.CustomViewCallback)
+    fun onHideFullscreenVideo()
 }
 
 /**
- * Manages live pooled WebView + SwipeRefreshLayout instances per tab ID so switching between tabs,
- * downloads, or settings keeps page state and scrolling warm at 120fps.
+ * Manages live hardware-accelerated WebView + SwipeRefreshLayout instances with:
+ * - Smart Tab Hibernation (keeps at most [MAX_HOT_TABS] warm WebViews in RAM, freezes older tabs)
+ * - Incognito Multi-Profile isolation
+ * - Lite / Data Saver Mode (blocks heavy images/autoplay)
+ * - Aggressive anti-popunder & fake-redirect shield
+ * - Passive media + HLS (.m3u8) sniffer
+ * - Fullscreen HTML5 video + JS seek/2x speed helpers + Background Audio support
  */
 class WebViewManager(
     private val context: Context,
     private val adBlocker: AdBlocker,
     private val callbacks: WebViewCallbacks
 ) {
-    private val webViews = ConcurrentHashMap<String, WebView>()
+    private val webViews = ConcurrentHashMap<String, VelocityWebView>()
     private val containers = ConcurrentHashMap<String, SwipeRefreshLayout>()
     private val incognitoTabIds = ConcurrentHashMap.newKeySet<String>()
     private val lastPageUrls = ConcurrentHashMap<String, String>()
+    private val pendingRestoreScroll = ConcurrentHashMap<String, Int>()
+    private val hotTabOrder = ArrayDeque<String>()
 
     @Volatile
     var httpsOnlyMode: Boolean = true
 
     @Volatile
     var forceDarkEnabled: Boolean = true
+
+    @Volatile
+    var liteModeEnabled: Boolean = false
+
+    @Volatile
+    var backgroundAudioEnabled: Boolean = false
 
     @Volatile
     var defaultThreadCount: Int = DownloadRequest.DEFAULT_THREAD_COUNT
@@ -69,12 +103,19 @@ class WebViewManager(
     }
 
     fun getOrCreateContainer(tab: BrowserTab): SwipeRefreshLayout {
+        markTabHot(tab.id)
         containers[tab.id]?.let { existing ->
             webViews[tab.id]?.let { wv ->
                 applyForceDark(wv, forceDarkEnabled)
                 applyDesktopMode(wv, tab.isDesktopMode)
+                applyLiteMode(wv, liteModeEnabled)
+                wv.keepAudioAliveInBackground = backgroundAudioEnabled
             }
             return existing
+        }
+
+        if (tab.scrollY > 0) {
+            pendingRestoreScroll[tab.id] = tab.scrollY
         }
 
         val webView = createConfiguredWebView(tab)
@@ -107,8 +148,46 @@ class WebViewManager(
             lastPageUrls[tab.id] = tab.url
             webView.loadUrl(normalizeForHttpsOnly(tab.url))
         }
+        enforceHibernationLimit(activeTabId = tab.id)
         return swipeLayout
     }
+
+    private fun markTabHot(tabId: String) {
+        synchronized(hotTabOrder) {
+            hotTabOrder.remove(tabId)
+            hotTabOrder.addLast(tabId)
+        }
+    }
+
+    /**
+     * Freezes oldest background WebViews when exceeding [MAX_HOT_TABS] so budget phones stay smooth.
+     */
+    fun enforceHibernationLimit(activeTabId: String) {
+        val toHibernate = mutableListOf<String>()
+        synchronized(hotTabOrder) {
+            while (hotTabOrder.size > MAX_HOT_TABS) {
+                val oldest = hotTabOrder.firstOrNull { it != activeTabId } ?: break
+                hotTabOrder.remove(oldest)
+                toHibernate.add(oldest)
+            }
+        }
+        toHibernate.forEach { tabId -> hibernateTab(tabId) }
+    }
+
+    fun hibernateTab(tabId: String) {
+        val wv = webViews.remove(tabId) ?: return
+        val scrollY = runCatching { wv.scrollY }.getOrDefault(0)
+        val swipe = containers.remove(tabId)
+        swipe?.removeAllViews()
+        runCatching {
+            wv.stopLoading()
+            wv.destroy()
+        }
+        callbacks.onTabHibernated(tabId, scrollY)
+    }
+
+    fun currentScrollY(tabId: String): Int =
+        runCatching { webViews[tabId]?.scrollY ?: 0 }.getOrDefault(0)
 
     fun getWebView(tabId: String): WebView? = webViews[tabId]
 
@@ -117,9 +196,8 @@ class WebViewManager(
         return runCatching { cookieManagerForTab(isIncognito).getCookie(url) }.getOrNull()
     }
 
-    fun getUserAgentForTab(tabId: String): String? {
-        return runCatching { webViews[tabId]?.settings?.userAgentString }.getOrNull()
-    }
+    fun getUserAgentForTab(tabId: String): String? =
+        runCatching { webViews[tabId]?.settings?.userAgentString }.getOrNull()
 
     fun loadUrl(tabId: String, url: String) {
         val wv = webViews[tabId] ?: return
@@ -153,14 +231,42 @@ class WebViewManager(
     fun setDesktopMode(tabId: String, enabled: Boolean, reload: Boolean = true) {
         val wv = webViews[tabId] ?: return
         applyDesktopMode(wv, enabled)
-        if (reload && !wv.url.isNullOrBlank()) {
-            wv.reload()
-        }
+        if (reload && !wv.url.isNullOrBlank()) wv.reload()
     }
 
     fun updateForceDarkAll(enabled: Boolean) {
         forceDarkEnabled = enabled
         webViews.values.forEach { applyForceDark(it, enabled) }
+    }
+
+    fun updateLiteModeAll(enabled: Boolean) {
+        liteModeEnabled = enabled
+        webViews.values.forEach { applyLiteMode(it, enabled) }
+    }
+
+    fun updateBackgroundAudioAll(enabled: Boolean) {
+        backgroundAudioEnabled = enabled
+        webViews.values.forEach { it.keepAudioAliveInBackground = enabled }
+    }
+
+    fun seekActiveVideo(tabId: String, deltaSeconds: Int) {
+        val js = """
+            (function(){
+              var v = document.querySelector('video');
+              if (v) { v.currentTime = Math.max(0, Math.min(v.duration || 1e9, v.currentTime + ($deltaSeconds))); }
+            })();
+        """.trimIndent()
+        webViews[tabId]?.evaluateJavascript(js, null)
+    }
+
+    fun setActiveVideoSpeed(tabId: String, speed: Float) {
+        val js = """
+            (function(){
+              var v = document.querySelector('video');
+              if (v) { v.playbackRate = $speed; }
+            })();
+        """.trimIndent()
+        webViews[tabId]?.evaluateJavascript(js, null)
     }
 
     fun findInPage(tabId: String, query: String) {
@@ -183,8 +289,10 @@ class WebViewManager(
     }
 
     fun destroyTab(tabId: String) {
+        synchronized(hotTabOrder) { hotTabOrder.remove(tabId) }
         val isIncognito = incognitoTabIds.remove(tabId)
         lastPageUrls.remove(tabId)
+        pendingRestoreScroll.remove(tabId)
         val swipe = containers.remove(tabId)
         val wv = webViews.remove(tabId)
         if (wv != null) {
@@ -204,8 +312,7 @@ class WebViewManager(
     }
 
     fun destroyAll() {
-        val ids = webViews.keys.toList()
-        ids.forEach { destroyTab(it) }
+        webViews.keys.toList().forEach { destroyTab(it) }
     }
 
     private fun clearIncognitoSession() {
@@ -233,12 +340,13 @@ class WebViewManager(
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun createConfiguredWebView(tab: BrowserTab): WebView {
-        val webView = WebView(context)
+    private fun createConfiguredWebView(tab: BrowserTab): VelocityWebView {
+        val webView = VelocityWebView(context)
+        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        webView.keepAudioAliveInBackground = backgroundAudioEnabled
+
         if (tab.isIncognito && supportsMultiProfile) {
-            runCatching {
-                WebViewCompat.setProfile(webView, INCOGNITO_PROFILE_NAME)
-            }
+            runCatching { WebViewCompat.setProfile(webView, INCOGNITO_PROFILE_NAME) }
         }
 
         webView.setBackgroundColor(Color.parseColor("#0A0D14"))
@@ -252,7 +360,6 @@ class WebViewManager(
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = !tab.isIncognito
-            databaseEnabled = !tab.isIncognito
             useWideViewPort = true
             loadWithOverviewMode = true
             builtInZoomControls = true
@@ -262,7 +369,9 @@ class WebViewManager(
             javaScriptCanOpenWindowsAutomatically = false
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             cacheMode = if (tab.isIncognito) WebSettings.LOAD_NO_CACHE else WebSettings.LOAD_DEFAULT
-            mediaPlaybackRequiresUserGesture = false
+            mediaPlaybackRequiresUserGesture = liteModeEnabled
+            blockNetworkImage = liteModeEnabled
+            loadsImagesAutomatically = !liteModeEnabled
             allowFileAccess = false
             allowContentAccess = true
             @Suppress("DEPRECATION")
@@ -284,7 +393,7 @@ class WebViewManager(
 
         webView.addJavascriptInterface(MediaBridge(tab.id), "VelocitySniffer")
 
-        // WebView session passthrough: Cookies + User-Agent + Referer -> OkHttp SegmentedDownloadEngine
+        // WebView session passthrough: Cookies + UA + Referer -> SegmentedDownloadEngine
         webView.setDownloadListener { url, userAgent, contentDisposition, mimetype, contentLength ->
             val referer = lastPageUrls[tab.id] ?: webView.url
             val activeCookies = runCatching { cookieManagerForTab(tab.isIncognito).getCookie(url) }.getOrNull()
@@ -295,6 +404,7 @@ class WebViewManager(
             if (!referer.isNullOrBlank() && referer.startsWith("http")) headers["Referer"] = referer
 
             val suggested = URLUtil.guessFileName(url, contentDisposition, mimetype)
+            val isHls = url.substringBefore('?').lowercase().endsWith(".m3u8")
             callbacks.onDownloadRequested(
                 tab.id,
                 DownloadRequest(
@@ -303,7 +413,8 @@ class WebViewManager(
                     mimeType = mimetype,
                     contentLengthHint = contentLength,
                     headers = headers,
-                    threadCount = defaultThreadCount
+                    threadCount = defaultThreadCount,
+                    isHls = isHls
                 )
             )
         }
@@ -316,7 +427,6 @@ class WebViewManager(
                 val reqUrl = request?.url?.toString() ?: return null
                 val pageUrl = lastPageUrls[tab.id]
 
-                // Fast HashSet Ad/Tracker blocking
                 if (!request.isForMainFrame && adBlocker.shouldBlockRequest(reqUrl, pageUrl)) {
                     callbacks.onAdBlocked(tab.id)
                     return WebResourceResponse(
@@ -329,12 +439,19 @@ class WebViewManager(
                     )
                 }
 
-                // Passive media & file sniffer
+                // Lite Mode blocks heavy web fonts & ad scripts to stay crisp on budget phones
+                if (liteModeEnabled && !request.isForMainFrame) {
+                    val lower = reqUrl.substringBefore('?').lowercase()
+                    if (lower.endsWith(".woff2") || lower.endsWith(".ttf") || lower.endsWith(".otf")) {
+                        return WebResourceResponse("text/plain", "utf-8", 204, "Lite Mode", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+                    }
+                }
+
                 val detected = MediaSniffer.inspectUrl(
                     url = reqUrl,
                     referer = pageUrl,
                     mimeTypeHint = request.requestHeaders?.get("Accept")?.takeIf {
-                        it.startsWith("video/") || it.startsWith("audio/")
+                        it.startsWith("video/") || it.startsWith("audio/") || it.contains("mpegurl")
                     },
                     adBlocker = adBlocker
                 )
@@ -350,9 +467,23 @@ class WebViewManager(
                 request: WebResourceRequest?
             ): Boolean {
                 val rawUrl = request?.url?.toString() ?: return false
+                val sourceUrl = lastPageUrls[tab.id]
+
+                // Aggressive fake-redirect & intent:// scheme blocker
                 if (!rawUrl.startsWith("http://") && !rawUrl.startsWith("https://")) {
+                    if (adBlocker.shouldBlockRedirect(rawUrl, sourceUrl)) {
+                        callbacks.onAdBlocked(tab.id)
+                        callbacks.onPopupBlockedMessage(tab.id)
+                    }
                     return true
                 }
+
+                if (!request.hasGesture() && adBlocker.shouldBlockRedirect(rawUrl, sourceUrl)) {
+                    callbacks.onAdBlocked(tab.id)
+                    callbacks.onPopupBlockedMessage(tab.id)
+                    return true
+                }
+
                 if (httpsOnlyMode && rawUrl.startsWith("http://") && !isLocalHostUrl(rawUrl)) {
                     val upgraded = "https://" + rawUrl.removePrefix("http://")
                     lastPageUrls[tab.id] = upgraded
@@ -377,6 +508,9 @@ class WebViewManager(
                 if (safeUrl.isNotBlank() && safeUrl != "about:blank") {
                     lastPageUrls[tab.id] = safeUrl
                 }
+                pendingRestoreScroll.remove(tab.id)?.let { targetScrollY ->
+                    view?.postDelayed({ view.scrollTo(0, targetScrollY) }, 150L)
+                }
                 callbacks.onPageFinished(
                     tabId = tab.id,
                     url = safeUrl,
@@ -399,9 +533,17 @@ class WebViewManager(
             }
 
             override fun onReceivedTitle(view: WebView?, title: String?) {
-                if (!title.isNullOrBlank()) {
-                    callbacks.onTitleChanged(tab.id, title)
+                if (!title.isNullOrBlank()) callbacks.onTitleChanged(tab.id, title)
+            }
+
+            override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                if (view != null && callback != null) {
+                    callbacks.onShowFullscreenVideo(view, callback)
                 }
+            }
+
+            override fun onHideCustomView() {
+                callbacks.onHideFullscreenVideo()
             }
 
             override fun onCreateWindow(
@@ -418,7 +560,7 @@ class WebViewManager(
                     return false
                 }
                 if (!hitUrl.isNullOrBlank()) {
-                    if (adBlocker.shouldBlockPopup(hitUrl, sourceUrl)) {
+                    if (adBlocker.shouldBlockPopup(hitUrl, sourceUrl, isUserGesture = true)) {
                         callbacks.onAdBlocked(tab.id)
                         callbacks.onPopupBlockedMessage(tab.id)
                         return false
@@ -427,8 +569,7 @@ class WebViewManager(
                     return false
                 }
 
-                // Fallback transport WebView to inspect dynamic window.open URL
-                val transport = WebView(context)
+                val transport = VelocityWebView(context)
                 transport.webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(
                         v: WebView?,
@@ -436,7 +577,7 @@ class WebViewManager(
                     ): Boolean {
                         val target = req?.url?.toString().orEmpty()
                         if (target.isNotBlank()) {
-                            if (adBlocker.shouldBlockPopup(target, sourceUrl)) {
+                            if (adBlocker.shouldBlockPopup(target, sourceUrl, isUserGesture = true)) {
                                 callbacks.onAdBlocked(tab.id)
                                 callbacks.onPopupBlockedMessage(tab.id)
                             } else {
@@ -461,6 +602,12 @@ class WebViewManager(
         webView.settings.userAgentString = if (enabled) DESKTOP_USER_AGENT else MOBILE_USER_AGENT
         webView.settings.useWideViewPort = true
         webView.settings.loadWithOverviewMode = true
+    }
+
+    private fun applyLiteMode(webView: WebView, enabled: Boolean) {
+        webView.settings.blockNetworkImage = enabled
+        webView.settings.loadsImagesAutomatically = !enabled
+        webView.settings.mediaPlaybackRequiresUserGesture = enabled
     }
 
     private fun applyForceDark(webView: WebView, enabled: Boolean) {
@@ -521,14 +668,13 @@ class WebViewManager(
         fun onLinkFound(url: String?, referer: String?) {
             if (url.isNullOrBlank()) return
             val detected = MediaSniffer.inspectUrl(url, referer = referer, adBlocker = adBlocker)
-            if (detected != null) {
-                callbacks.onMediaDetected(tabId, detected)
-            }
+            if (detected != null) callbacks.onMediaDetected(tabId, detected)
         }
     }
 
     companion object {
         private const val INCOGNITO_PROFILE_NAME = "VelocityIncognito"
+        const val MAX_HOT_TABS = 3
         const val MOBILE_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 15; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
         const val DESKTOP_USER_AGENT =

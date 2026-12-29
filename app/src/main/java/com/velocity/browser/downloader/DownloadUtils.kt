@@ -93,6 +93,40 @@ object DownloadUtils {
         return mutable.sortedBy { it.startByte }
     }
 
+    /**
+     * Pure dynamic work-stealing split helper.
+     * Splits [activeChunk] in half at its unfinished tail if remaining bytes >= [minStealBytes] * 2.
+     */
+    fun calculateWorkStealSplit(
+        activeChunk: ChunkRange,
+        newChunkIndex: Int,
+        minStealBytes: Long = 2L * 1024L * 1024L
+    ): Pair<ChunkRange, ChunkRange>? {
+        if (activeChunk.isComplete || activeChunk.remainingBytes < minStealBytes * 2L) return null
+        val current = activeChunk.currentOffset
+        val splitPoint = current + (activeChunk.remainingBytes / 2L)
+        if (splitPoint <= current || splitPoint > activeChunk.endByte) return null
+
+        val shrunk = activeChunk.copy(endByte = splitPoint - 1L)
+        val stolen = ChunkRange(
+            index = newChunkIndex,
+            startByte = splitPoint,
+            endByte = activeChunk.endByte,
+            downloadedBytes = 0L,
+            state = ChunkState.ACTIVE
+        )
+        return shrunk to stolen
+    }
+
+    fun hasSufficientStorage(
+        availableBytes: Long,
+        requiredBytes: Long,
+        safetyMarginBytes: Long = 50L * 1024L * 1024L
+    ): Boolean {
+        if (requiredBytes <= 0L) return true
+        return availableBytes >= (requiredBytes + safetyMarginBytes)
+    }
+
     fun parseContentRangeTotal(headerValue: String?): Long? {
         if (headerValue.isNullOrBlank()) return null
         val match = CONTENT_RANGE_TOTAL.find(headerValue.trim()) ?: return null

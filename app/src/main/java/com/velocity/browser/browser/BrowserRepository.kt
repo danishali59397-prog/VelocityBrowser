@@ -4,11 +4,14 @@ import com.velocity.browser.data.BookmarkDao
 import com.velocity.browser.data.BookmarkEntity
 import com.velocity.browser.data.HistoryDao
 import com.velocity.browser.data.HistoryEntity
+import com.velocity.browser.data.TabDao
+import com.velocity.browser.data.TabEntity
 import kotlinx.coroutines.flow.Flow
 
 class BrowserRepository(
     private val bookmarkDao: BookmarkDao,
-    private val historyDao: HistoryDao
+    private val historyDao: HistoryDao,
+    private val tabDao: TabDao
 ) {
     val bookmarks: Flow<List<BookmarkEntity>> = bookmarkDao.observeAll()
     val history: Flow<List<HistoryEntity>> = historyDao.observeRecent()
@@ -19,12 +22,7 @@ class BrowserRepository(
             bookmarkDao.deleteByUrl(url)
             false
         } else {
-            bookmarkDao.insert(
-                BookmarkEntity(
-                    title = title.ifBlank { url },
-                    url = url
-                )
-            )
+            bookmarkDao.insert(BookmarkEntity(title = title.ifBlank { url }, url = url))
             true
         }
     }
@@ -38,15 +36,28 @@ class BrowserRepository(
 
     suspend fun recordHistory(title: String, url: String) {
         if (url.isBlank() || url == BrowserTab.HOME_URL || url == "about:blank") return
-        historyDao.insert(
-            HistoryEntity(
-                title = title.ifBlank { url },
-                url = url
-            )
-        )
+        historyDao.insert(HistoryEntity(title = title.ifBlank { url }, url = url))
     }
 
     suspend fun deleteHistoryItem(id: Long) = historyDao.deleteById(id)
-
     suspend fun clearHistory() = historyDao.clearAll()
+
+    suspend fun saveSessionTabs(tabs: List<BrowserTab>, activeTabId: String) {
+        val nonIncognito = tabs.filter { !it.isIncognito }
+        val entities = nonIncognito.mapIndexed { idx, tab ->
+            TabEntity(
+                id = tab.id,
+                url = tab.url,
+                title = tab.title,
+                scrollY = tab.scrollY,
+                isDesktopMode = tab.isDesktopMode,
+                isActive = tab.id == activeTabId,
+                orderIndex = idx,
+                lastActiveAt = tab.lastActiveAt
+            )
+        }
+        tabDao.replaceSession(entities)
+    }
+
+    suspend fun loadSavedTabs(): List<TabEntity> = tabDao.getSavedTabs()
 }

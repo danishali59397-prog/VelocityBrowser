@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.velocity.browser.downloader.DohProvider
 import com.velocity.browser.downloader.DownloadRequest
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -27,7 +28,13 @@ class BrowserPreferences(private val context: Context) {
         val HTTPS_ONLY = booleanPreferencesKey("https_only_mode")
         val FORCE_DARK = booleanPreferencesKey("force_dark_web_pages")
         val DESKTOP_DEFAULT = booleanPreferencesKey("desktop_mode_default")
+        val LITE_MODE = booleanPreferencesKey("lite_mode_enabled")
+        val BG_AUDIO = booleanPreferencesKey("background_audio_enabled")
+        val DOH_PROVIDER = stringPreferencesKey("doh_provider")
         val SEARCH_ENGINE = stringPreferencesKey("search_engine")
+        val UPDATE_API_URL = stringPreferencesKey("update_api_url")
+        val APP_LOCK_ENABLED = booleanPreferencesKey("app_lock_enabled")
+        val APP_LOCK_PIN_HASH = stringPreferencesKey("app_lock_pin_hash")
     }
 
     val settingsFlow: Flow<BrowserSettings> = context.velocityDataStore.data.map { prefs ->
@@ -41,15 +48,19 @@ class BrowserPreferences(private val context: Context) {
             httpsOnlyMode = prefs[Keys.HTTPS_ONLY] ?: true,
             forceDarkWebPages = prefs[Keys.FORCE_DARK] ?: true,
             desktopModeDefault = prefs[Keys.DESKTOP_DEFAULT] ?: false,
-            searchEngine = SearchEngine.fromId(prefs[Keys.SEARCH_ENGINE])
+            liteModeEnabled = prefs[Keys.LITE_MODE] ?: false,
+            backgroundAudioEnabled = prefs[Keys.BG_AUDIO] ?: false,
+            dohProvider = DohProvider.fromId(prefs[Keys.DOH_PROVIDER]),
+            searchEngine = SearchEngine.fromId(prefs[Keys.SEARCH_ENGINE]),
+            updateApiUrl = prefs[Keys.UPDATE_API_URL]?.takeIf { it.isNotBlank() }
+                ?: AppUpdateManager.DEFAULT_RELEASE_API_URL,
+            appLockEnabled = prefs[Keys.APP_LOCK_ENABLED] ?: false,
+            appLockPinHash = prefs[Keys.APP_LOCK_PIN_HASH]
         )
     }
 
     suspend fun setDefaultThreadCount(threads: Int) {
-        val clamped = threads.coerceIn(
-            DownloadRequest.MIN_THREAD_COUNT,
-            DownloadRequest.MAX_THREAD_COUNT
-        )
+        val clamped = threads.coerceIn(DownloadRequest.MIN_THREAD_COUNT, DownloadRequest.MAX_THREAD_COUNT)
         context.velocityDataStore.edit { it[Keys.DEFAULT_THREADS] = clamped }
     }
 
@@ -81,7 +92,31 @@ class BrowserPreferences(private val context: Context) {
         context.velocityDataStore.edit { it[Keys.DESKTOP_DEFAULT] = enabled }
     }
 
+    suspend fun setLiteModeEnabled(enabled: Boolean) {
+        context.velocityDataStore.edit { it[Keys.LITE_MODE] = enabled }
+    }
+
+    suspend fun setBackgroundAudioEnabled(enabled: Boolean) {
+        context.velocityDataStore.edit { it[Keys.BG_AUDIO] = enabled }
+    }
+
+    suspend fun setDohProvider(provider: DohProvider) {
+        context.velocityDataStore.edit { it[Keys.DOH_PROVIDER] = provider.id }
+    }
+
     suspend fun setSearchEngine(engine: SearchEngine) {
         context.velocityDataStore.edit { it[Keys.SEARCH_ENGINE] = engine.id }
+    }
+
+    suspend fun setUpdateApiUrl(url: String) {
+        val clean = url.trim().ifBlank { AppUpdateManager.DEFAULT_RELEASE_API_URL }
+        context.velocityDataStore.edit { it[Keys.UPDATE_API_URL] = clean }
+    }
+
+    suspend fun setAppLock(enabled: Boolean, pinHash: String? = null) {
+        context.velocityDataStore.edit {
+            it[Keys.APP_LOCK_ENABLED] = enabled
+            if (pinHash != null) it[Keys.APP_LOCK_PIN_HASH] = pinHash
+        }
     }
 }

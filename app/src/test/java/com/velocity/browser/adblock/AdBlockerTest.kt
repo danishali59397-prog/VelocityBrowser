@@ -59,4 +59,14 @@ class AdBlockerTest {
         blocker.globalEnabled = false
         assertFalse(blocker.shouldBlockRequest("https://doubleclick.net/ad.js", "https://example.com"))
     }
+
+    @Test
+    fun `blocks unsolicited popups and fake intent or market redirects`() {
+        val blocker = AdBlocker()
+        assertTrue(blocker.shouldBlockPopup("https://legit.example.com", "https://site.org", isUserGesture = false))
+        assertTrue(blocker.shouldBlockRedirect("intent://scan/#Intent;scheme=zxing;end", "https://movies.example"))
+        assertTrue(blocker.shouldBlockRedirect("market://details?id=com.spam.app", "https://movies.example"))
+        assertTrue(blocker.shouldBlockRedirect("https://promo.xyz/redirect.php?z=123", "https://movies.example"))
+        assertFalse(blocker.shouldBlockRedirect("https://movies.example/watch/2", "https://movies.example/watch/1"))
+    }
 }

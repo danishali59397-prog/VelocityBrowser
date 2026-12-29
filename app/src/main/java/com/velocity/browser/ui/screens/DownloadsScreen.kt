@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Android
@@ -31,11 +32,12 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FolderZip
-import androidx.compose.material.icons.rounded.InsertDriveFile
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Stream
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material.icons.rounded.Wifi
@@ -105,12 +107,15 @@ fun DownloadsScreen(
     onBack: () -> Unit,
     onAddManualDownload: (url: String, customName: String, threads: Int, wifiOnly: Boolean) -> Unit,
     onPause: (Long) -> Unit,
+    onPauseAll: () -> Unit,
     onResume: (Long) -> Unit,
+    onResumeAll: () -> Unit,
     onCancel: (Long) -> Unit,
     onDelete: (Long) -> Unit,
     onThreadCountChanged: (Long, Int) -> Unit,
     onWifiOnlyChanged: (Long, Boolean) -> Unit,
     onRename: (Long, String) -> Unit,
+    onRefreshLink: (Long, String, String?, String?) -> Unit,
     onOpenFile: (DownloadEntity) -> Unit,
     onShareFile: (DownloadEntity) -> Unit,
     onOpenChecksum: (DownloadEntity) -> Unit,
@@ -121,6 +126,7 @@ fun DownloadsScreen(
     var selectedTab by remember { mutableIntStateOf(0) }
     var showAddDialog by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<DownloadEntity?>(null) }
+    var refreshTarget by remember { mutableStateOf<DownloadEntity?>(null) }
 
     val activeItems = remember(downloads) {
         downloads.filter {
@@ -132,7 +138,7 @@ fun DownloadsScreen(
         downloads.filter {
             val s = DownloadStatus.fromWire(it.status)
             s == DownloadStatus.PAUSED || s == DownloadStatus.WAITING_WIFI ||
-                s == DownloadStatus.FAILED || s == DownloadStatus.CANCELLED
+                s == DownloadStatus.LINK_EXPIRED || s == DownloadStatus.FAILED || s == DownloadStatus.CANCELLED
         }
     }
     val completedItems = remember(downloads) {
@@ -181,6 +187,16 @@ fun DownloadsScreen(
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f)
                 )
+                if (activeItems.isNotEmpty()) {
+                    IconButton(onClick = onPauseAll) {
+                        Icon(Icons.Rounded.Pause, "Pause All", tint = AmberWarning)
+                    }
+                }
+                if (pausedItems.any { DownloadStatus.fromWire(it.status) != DownloadStatus.LINK_EXPIRED }) {
+                    IconButton(onClick = onResumeAll) {
+                        Icon(Icons.Rounded.PlayArrow, "Resume All", tint = ElectricCyan)
+                    }
+                }
             }
 
             SpeedGraphCanvas(
@@ -201,30 +217,13 @@ fun DownloadsScreen(
                     )
                 }
             ) {
-                Tab(
-                    selected = selectedTab == 0,
-                    onClick = { selectedTab = 0 },
-                    text = { Text("Active (${activeItems.size})", fontSize = 12.sp) }
-                )
-                Tab(
-                    selected = selectedTab == 1,
-                    onClick = { selectedTab = 1 },
-                    text = { Text("Paused (${pausedItems.size})", fontSize = 12.sp) }
-                )
-                Tab(
-                    selected = selectedTab == 2,
-                    onClick = { selectedTab = 2 },
-                    text = { Text("Done (${completedItems.size})", fontSize = 12.sp) }
-                )
+                Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("Active (${activeItems.size})", fontSize = 12.sp) })
+                Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("Paused (${pausedItems.size})", fontSize = 12.sp) })
+                Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("Done (${completedItems.size})", fontSize = 12.sp) })
             }
 
             if (shownItems.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    contentAlignment = Alignment.Center
-                ) {
+                Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
                             text = when (selectedTab) {
@@ -236,21 +235,12 @@ fun DownloadsScreen(
                             fontSize = 14.sp
                         )
                         Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = "Tap + to paste a direct link",
-                            color = ElectricCyan,
-                            fontSize = 12.sp
-                        )
+                        Text("Tap + to paste a direct or .m3u8 link", color = ElectricCyan, fontSize = 12.sp)
                     }
                 }
             } else {
                 LazyColumn(
-                    contentPadding = PaddingValues(
-                        start = 14.dp,
-                        end = 14.dp,
-                        top = 12.dp,
-                        bottom = 88.dp
-                    ),
+                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 88.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.weight(1f)
                 ) {
@@ -264,6 +254,7 @@ fun DownloadsScreen(
                             onThreadCountChanged = { onThreadCountChanged(entity.id, it) },
                             onWifiOnlyChanged = { onWifiOnlyChanged(entity.id, it) },
                             onRenameClick = { renameTarget = entity },
+                            onRefreshLinkClick = { refreshTarget = entity },
                             onOpen = { onOpenFile(entity) },
                             onShare = { onShareFile(entity) },
                             onVerifySha256 = { onOpenChecksum(entity) }
@@ -294,6 +285,18 @@ fun DownloadsScreen(
         )
     }
 
+    refreshTarget?.let { target ->
+        RefreshLinkDialog(
+            fileName = target.fileName,
+            currentUrl = target.url,
+            onDismiss = { refreshTarget = null },
+            onConfirm = { newUrl, cookie, referer ->
+                onRefreshLink(target.id, newUrl, cookie, referer)
+                refreshTarget = null
+            }
+        )
+    }
+
     checksumState?.let { state ->
         ChecksumVerifierDialog(
             state = state,
@@ -313,6 +316,7 @@ private fun DownloadCard(
     onThreadCountChanged: (Int) -> Unit,
     onWifiOnlyChanged: (Boolean) -> Unit,
     onRenameClick: () -> Unit,
+    onRefreshLinkClick: () -> Unit,
     onOpen: () -> Unit,
     onShare: () -> Unit,
     onVerifySha256: () -> Unit
@@ -321,12 +325,16 @@ private fun DownloadCard(
     var sliderThreads by remember(entity.threadCount) { mutableFloatStateOf(entity.threadCount.toFloat()) }
 
     val status = DownloadStatus.fromWire(entity.status)
-    val progress = if (entity.totalBytes > 0L) {
-        (entity.downloadedBytes.toFloat() / entity.totalBytes.toFloat()).coerceIn(0f, 1f)
-    } else 0f
+    val progress = when {
+        entity.isHls && entity.hlsTotalSegments > 0 ->
+            (entity.hlsCompletedSegments.toFloat() / entity.hlsTotalSegments.toFloat()).coerceIn(0f, 1f)
+        entity.totalBytes > 0L ->
+            (entity.downloadedBytes.toFloat() / entity.totalBytes.toFloat()).coerceIn(0f, 1f)
+        else -> 0f
+    }
     val pct = (progress * 100f).toInt()
     val remaining = (entity.totalBytes - entity.downloadedBytes).coerceAtLeast(0L)
-    val eta = if (status == DownloadStatus.DOWNLOADING) {
+    val eta = if (status == DownloadStatus.DOWNLOADING && !entity.isHls) {
         DownloadUtils.formatEta(remaining, entity.speedBytesPerSec)
     } else "--"
 
@@ -334,17 +342,18 @@ private fun DownloadCard(
         DownloadStatus.DOWNLOADING, DownloadStatus.PROBING, DownloadStatus.QUEUED -> ElectricCyan
         DownloadStatus.COMPLETED -> EmeraldSuccess
         DownloadStatus.WAITING_WIFI, DownloadStatus.PAUSED -> AmberWarning
-        DownloadStatus.FAILED, DownloadStatus.CANCELLED -> CrimsonError
+        DownloadStatus.LINK_EXPIRED, DownloadStatus.FAILED, DownloadStatus.CANCELLED -> CrimsonError
     }
 
     val ext = DownloadUtils.extractFileExtension(entity.fileName)
-    val fileIcon = when (ext) {
-        "mp4", "mkv", "webm", "mov", "avi" -> Icons.Rounded.VideoLibrary
-        "mp3", "m4a", "flac", "wav", "ogg" -> Icons.Rounded.MusicNote
-        "apk", "xapk", "apkm" -> Icons.Rounded.Android
-        "zip", "rar", "7z", "tar", "gz", "iso" -> Icons.Rounded.FolderZip
-        "pdf", "epub", "doc", "docx" -> Icons.Rounded.Description
-        else -> Icons.Rounded.InsertDriveFile
+    val fileIcon = when {
+        entity.isHls -> Icons.Rounded.Stream
+        ext in setOf("mp4", "mkv", "webm", "mov", "avi", "ts") -> Icons.Rounded.VideoLibrary
+        ext in setOf("mp3", "m4a", "flac", "wav", "ogg") -> Icons.Rounded.MusicNote
+        ext in setOf("apk", "xapk", "apkm") -> Icons.Rounded.Android
+        ext in setOf("zip", "rar", "7z", "tar", "gz", "iso") -> Icons.Rounded.FolderZip
+        ext in setOf("pdf", "epub", "doc", "docx") -> Icons.Rounded.Description
+        else -> Icons.AutoMirrored.Rounded.InsertDriveFile
     }
 
     Column(
@@ -376,12 +385,9 @@ private fun DownloadCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 Spacer(modifier = Modifier.height(2.dp))
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = "${entity.threadCount}T",
+                        text = if (entity.isHls) "HLS ${entity.threadCount}T" else "${entity.threadCount}T",
                         color = ElectricCyan,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
@@ -395,10 +401,14 @@ private fun DownloadCard(
                     }
                     Text(
                         text = when (status) {
-                            DownloadStatus.DOWNLOADING -> "${DownloadUtils.formatSpeed(entity.speedBytesPerSec)} • ETA $eta"
+                            DownloadStatus.DOWNLOADING ->
+                                if (entity.isHls && entity.hlsTotalSegments > 0) {
+                                    "${DownloadUtils.formatSpeed(entity.speedBytesPerSec)} • ${entity.hlsCompletedSegments}/${entity.hlsTotalSegments} segs"
+                                } else "${DownloadUtils.formatSpeed(entity.speedBytesPerSec)} • ETA $eta"
                             DownloadStatus.PROBING -> "Probing server…"
                             DownloadStatus.QUEUED -> "Queued"
                             DownloadStatus.WAITING_WIFI -> "Waiting for Wi-Fi"
+                            DownloadStatus.LINK_EXPIRED -> "Link expired ($pct%)"
                             DownloadStatus.PAUSED -> "Paused ($pct%)"
                             DownloadStatus.COMPLETED -> "Completed • ${DownloadUtils.formatBytes(entity.downloadedBytes)}"
                             DownloadStatus.FAILED -> "Failed"
@@ -424,25 +434,25 @@ private fun DownloadCard(
             Spacer(modifier = Modifier.height(8.dp))
             LinearProgressIndicator(
                 progress = { progress },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(2.dp)),
+                modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
                 color = statusColor,
                 trackColor = BorderSubtle
             )
             Spacer(modifier = Modifier.height(5.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(
-                    text = "${DownloadUtils.formatBytes(entity.downloadedBytes)} / ${DownloadUtils.formatBytes(entity.totalBytes)}",
+                    text = if (entity.isHls) {
+                        "${DownloadUtils.formatBytes(entity.downloadedBytes)} (${entity.hlsCompletedSegments}/${entity.hlsTotalSegments} segs)"
+                    } else "${DownloadUtils.formatBytes(entity.downloadedBytes)} / ${DownloadUtils.formatBytes(entity.totalBytes)}",
                     color = TextSecondary,
                     fontSize = 11.sp
                 )
                 Text(
-                    text = if (entity.supportsRanges) "Multi-Range • $pct%" else "Single-Stream • $pct%",
+                    text = when {
+                        entity.isHls -> "HLS • $pct%"
+                        entity.supportsRanges -> "Multi-Range • $pct%"
+                        else -> "Single-Stream • $pct%"
+                    },
                     color = TextSecondary,
                     fontSize = 11.sp
                 )
@@ -466,9 +476,18 @@ private fun DownloadCard(
                     Spacer(modifier = Modifier.width(6.dp))
                     ActionChip("Cancel", Icons.Rounded.Close, CrimsonError, onCancel)
                 }
+                DownloadStatus.LINK_EXPIRED -> {
+                    ActionChip("Refresh Link", Icons.Rounded.Link, ElectricCyan, onRefreshLinkClick)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    ActionChip("Delete", Icons.Rounded.Delete, CrimsonError, onDelete)
+                }
                 DownloadStatus.PAUSED, DownloadStatus.WAITING_WIFI, DownloadStatus.FAILED, DownloadStatus.CANCELLED -> {
                     ActionChip("Resume", Icons.Rounded.PlayArrow, ElectricCyan, onResume)
                     Spacer(modifier = Modifier.width(6.dp))
+                    if (entity.needsLinkRefresh || entity.downloadedBytes > 0L) {
+                        ActionChip("Link", Icons.Rounded.Link, AmberWarning, onRefreshLinkClick)
+                        Spacer(modifier = Modifier.width(6.dp))
+                    }
                     ActionChip("Delete", Icons.Rounded.Delete, CrimsonError, onDelete)
                 }
                 DownloadStatus.COMPLETED -> {
@@ -493,17 +512,9 @@ private fun DownloadCard(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (status != DownloadStatus.COMPLETED) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("Threads (applied on resume)", color = TextSecondary, fontSize = 11.sp)
-                        Text(
-                            "${sliderThreads.toInt()}",
-                            color = ElectricCyan,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
-                        )
+                        Text("${sliderThreads.toInt()}", color = ElectricCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                     Slider(
                         value = sliderThreads,
@@ -511,35 +522,18 @@ private fun DownloadCard(
                         onValueChangeFinished = { onThreadCountChanged(sliderThreads.toInt()) },
                         valueRange = 1f..16f,
                         steps = 14,
-                        colors = SliderDefaults.colors(
-                            thumbColor = ElectricCyan,
-                            activeTrackColor = ElectricCyan,
-                            inactiveTrackColor = BorderSubtle
-                        )
+                        colors = SliderDefaults.colors(thumbColor = ElectricCyan, activeTrackColor = ElectricCyan, inactiveTrackColor = BorderSubtle)
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text("Wi-Fi only", color = TextPrimary, fontSize = 12.sp)
                         Switch(
                             checked = entity.wifiOnly,
                             onCheckedChange = onWifiOnlyChanged,
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = OledBlack,
-                                checkedTrackColor = ElectricCyan
-                            )
+                            colors = SwitchDefaults.colors(checkedThumbColor = OledBlack, checkedTrackColor = ElectricCyan)
                         )
                     }
                 }
-                Text(
-                    text = entity.url,
-                    color = TextSecondary,
-                    fontSize = 10.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Text(entity.url, color = TextSecondary, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ActionChip("Rename", Icons.Rounded.Edit, TextPrimary, onRenameClick)
                     if (status == DownloadStatus.COMPLETED) {
@@ -598,16 +592,66 @@ private fun RenameDownloadDialog(
                 modifier = Modifier.fillMaxWidth()
             )
         },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel", color = TextSecondary) }
-        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = TextSecondary) } },
         confirmButton = {
             Button(
                 onClick = { if (text.isNotBlank()) onConfirm(text.trim()) },
                 colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = OledBlack)
-            ) {
-                Text("Save", fontWeight = FontWeight.Bold)
+            ) { Text("Save", fontWeight = FontWeight.Bold) }
+        }
+    )
+}
+
+@Composable
+private fun RefreshLinkDialog(
+    fileName: String,
+    currentUrl: String,
+    onDismiss: () -> Unit,
+    onConfirm: (newUrl: String, cookie: String?, referer: String?) -> Unit
+) {
+    var newUrl by remember { mutableStateOf(currentUrl) }
+    var cookie by remember { mutableStateOf("") }
+    var referer by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SurfaceDark,
+        title = { Text("Refresh Expired Link", color = TextPrimary, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Resume '$fileName' from exact saved offset with a fresh URL.", color = TextSecondary, fontSize = 12.sp)
+                OutlinedTextField(
+                    value = newUrl,
+                    onValueChange = { newUrl = it },
+                    label = { Text("Fresh Download URL") },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = ElectricCyan, unfocusedBorderColor = BorderSubtle, focusedTextColor = TextPrimary, unfocusedTextColor = TextPrimary),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = cookie,
+                    onValueChange = { cookie = it },
+                    label = { Text("Cookie Header (optional)") },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = ElectricCyan, unfocusedBorderColor = BorderSubtle, focusedTextColor = TextPrimary, unfocusedTextColor = TextPrimary),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = referer,
+                    onValueChange = { referer = it },
+                    label = { Text("Referer Header (optional)") },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = ElectricCyan, unfocusedBorderColor = BorderSubtle, focusedTextColor = TextPrimary, unfocusedTextColor = TextPrimary),
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = TextSecondary) } },
+        confirmButton = {
+            Button(
+                onClick = { if (newUrl.isNotBlank()) onConfirm(newUrl, cookie.ifBlank { null }, referer.ifBlank { null }) },
+                colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = OledBlack)
+            ) { Text("Resume", fontWeight = FontWeight.Bold) }
         }
     )
 }
@@ -632,20 +676,11 @@ private fun ChecksumVerifierDialog(
                     onValueChange = { expected = it },
                     label = { Text("Expected SHA-256 (optional)") },
                     singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = ElectricCyan,
-                        unfocusedBorderColor = BorderSubtle,
-                        focusedTextColor = TextPrimary,
-                        unfocusedTextColor = TextPrimary
-                    ),
+                    colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = ElectricCyan, unfocusedBorderColor = BorderSubtle, focusedTextColor = TextPrimary, unfocusedTextColor = TextPrimary),
                     modifier = Modifier.fillMaxWidth()
                 )
                 if (state.isComputing) {
-                    LinearProgressIndicator(
-                        modifier = Modifier.fillMaxWidth(),
-                        color = ElectricCyan,
-                        trackColor = BorderSubtle
-                    )
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = ElectricCyan, trackColor = BorderSubtle)
                 }
                 state.actualHash?.let { actual ->
                     Text(
@@ -667,22 +702,16 @@ private fun ChecksumVerifierDialog(
                         )
                     }
                 }
-                state.error?.let {
-                    Text(it, color = CrimsonError, fontSize = 12.sp)
-                }
+                state.error?.let { Text(it, color = CrimsonError, fontSize = 12.sp) }
             }
         },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Close", color = TextSecondary) }
-        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Close", color = TextSecondary) } },
         confirmButton = {
             Button(
                 onClick = { onVerify(expected) },
                 enabled = !state.isComputing,
                 colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = OledBlack)
-            ) {
-                Text("Verify", fontWeight = FontWeight.Bold)
-            }
+            ) { Text("Verify", fontWeight = FontWeight.Bold) }
         }
     )
 }

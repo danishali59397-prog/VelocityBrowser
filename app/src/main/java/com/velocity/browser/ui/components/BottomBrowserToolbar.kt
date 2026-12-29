@@ -7,6 +7,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -49,6 +50,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.pointer.pointerInput
+import kotlin.math.abs
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
@@ -89,6 +92,8 @@ fun BottomBrowserToolbar(
     onOpenDownloads: () -> Unit,
     onOpenMenu: () -> Unit,
     onToggleSiteShield: () -> Unit,
+    onSwipePreviousTab: () -> Unit = {},
+    onSwipeNextTab: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var isEditing by remember { mutableStateOf(false) }
@@ -125,6 +130,28 @@ fun BottomBrowserToolbar(
         modifier = modifier
             .fillMaxWidth()
             .background(containerBg)
+            .pointerInput(isEditing) {
+                if (isEditing) return@pointerInput
+                var dx = 0f
+                var dy = 0f
+                detectDragGestures(
+                    onDragStart = {
+                        dx = 0f
+                        dy = 0f
+                    },
+                    onDragEnd = {
+                        when {
+                            dy < -80f && abs(dy) > abs(dx) -> onOpenTabs()
+                            dx < -90f && abs(dx) > abs(dy) -> onSwipeNextTab()
+                            dx > 90f && abs(dx) > abs(dy) -> onSwipePreviousTab()
+                        }
+                    },
+                    onDrag = { _, dragAmount ->
+                        dx += dragAmount.x
+                        dy += dragAmount.y
+                    }
+                )
+            }
     ) {
         if (tab.isLoading) {
             LinearProgressIndicator(

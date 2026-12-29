@@ -11,11 +11,14 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -25,10 +28,22 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Fingerprint
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -40,14 +55,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.fragment.app.FragmentActivity
 import com.velocity.browser.browser.AppScreen
 import com.velocity.browser.browser.BrowserController
 import com.velocity.browser.browser.SearchEngine
+import com.velocity.browser.browser.SecurityLockManager
+import com.velocity.browser.downloader.DownloadStatus
 import com.velocity.browser.downloader.DownloadViewModel
+import com.velocity.browser.media.FullscreenVideoOverlay
 import com.velocity.browser.ui.components.BottomBrowserToolbar
 import com.velocity.browser.ui.components.FindInPageBar
 import com.velocity.browser.ui.components.MediaSnifferSheet
@@ -57,17 +78,26 @@ import com.velocity.browser.ui.screens.HistoryBookmarksScreen
 import com.velocity.browser.ui.screens.HomeSpeedDialScreen
 import com.velocity.browser.ui.screens.SettingsScreen
 import com.velocity.browser.ui.screens.TabSwitcherScreen
+import com.velocity.browser.ui.theme.BorderSubtle
+import com.velocity.browser.ui.theme.CrimsonError
+import com.velocity.browser.ui.theme.CyanGlow
 import com.velocity.browser.ui.theme.ElectricCyan
 import com.velocity.browser.ui.theme.OledBlack
 import com.velocity.browser.ui.theme.SurfaceDark
+import com.velocity.browser.ui.theme.SurfaceElevated
 import com.velocity.browser.ui.theme.TextPrimary
+import com.velocity.browser.ui.theme.TextSecondary
 import kotlinx.coroutines.flow.merge
 
 @Composable
 fun VelocityApp(
     browserController: BrowserController,
-    downloadViewModel: DownloadViewModel
+    downloadViewModel: DownloadViewModel,
+    onEnterPip: () -> Unit = {}
 ) {
+    val context = LocalContext.current
+    val activity = context as? FragmentActivity
+
     val tabs by browserController.tabs.collectAsState()
     val activeTabId by browserController.activeTabId.collectAsState()
     val currentScreen by browserController.currentScreen.collectAsState()
@@ -76,22 +106,45 @@ fun VelocityApp(
     val history by browserController.history.collectAsState()
     val isFindVisible by browserController.isFindBarVisible.collectAsState()
     val isBookmarked by browserController.isCurrentBookmarked.collectAsState()
+    val fullscreenVideo by browserController.fullscreenVideo.collectAsState()
+    val hlsPicker by browserController.hlsPicker.collectAsState()
+    val availableUpdate by browserController.availableUpdate.collectAsState()
+    val isCheckingUpdate by browserController.isCheckingUpdate.collectAsState()
+    val pendingScreen by browserController.pendingProtectedScreen.collectAsState()
+    val pendingIncognito by browserController.pendingProtectedIncognito.collectAsState()
 
     val downloads by downloadViewModel.downloads.collectAsState()
     val speedHistory by downloadViewModel.speedHistory.collectAsState()
     val totalSpeed by downloadViewModel.totalSpeedBytesPerSec.collectAsState()
     val activeDownloadCount by downloadViewModel.activeCount.collectAsState()
     val checksumState by downloadViewModel.checksumState.collectAsState()
+    val duplicatePrompt by downloadViewModel.duplicatePrompt.collectAsState()
 
     val activeTab = tabs.firstOrNull { it.id == activeTabId } ?: tabs.first()
 
     var showMenuSheet by remember { mutableStateOf(false) }
     var showMediaSheet by remember { mutableStateOf(false) }
+    var showPinPrompt by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(Unit) {
         merge(browserController.messages, downloadViewModel.events).collect { message ->
             snackbarHostState.showSnackbar(message)
+        }
+    }
+
+    // Trigger BiometricPrompt automatically when a protected route is requested
+    LaunchedEffect(pendingScreen, pendingIncognito) {
+        if (pendingScreen != null || pendingIncognito) {
+            if (activity != null && SecurityLockManager.canUseBiometric(activity)) {
+                SecurityLockManager.promptBiometric(
+                    activity = activity,
+                    onSuccess = { browserController.markSessionUnlocked() },
+                    onFallbackToPin = { showPinPrompt = true }
+                )
+            } else {
+                showPinPrompt = true
+            }
         }
     }
 
@@ -112,11 +165,36 @@ fun VelocityApp(
             when (screen) {
                 AppScreen.BROWSER -> {
                     Column(modifier = Modifier.fillMaxSize()) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .weight(1f)
-                        ) {
+                        // In-App Auto-Updater Banner
+                        AnimatedVisibility(visible = availableUpdate != null) {
+                            availableUpdate?.let { update ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(SurfaceDark)
+                                        .border(1.dp, ElectricCyan.copy(alpha = 0.5f))
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Rounded.SystemUpdate, null, tint = ElectricCyan, modifier = Modifier.size(20.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Update v${update.versionName} available", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        Text("Tap to download & install over existing app", color = TextSecondary, fontSize = 10.sp)
+                                    }
+                                    Button(
+                                        onClick = { browserController.downloadUpdateApk(update) },
+                                        colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = OledBlack),
+                                        shape = RoundedCornerShape(8.dp)
+                                    ) { Text("Update", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                                    IconButton(onClick = { browserController.dismissUpdateBanner() }, modifier = Modifier.size(28.dp)) {
+                                        Icon(Icons.Rounded.Close, "Dismiss", tint = TextSecondary, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                        }
+
+                        Box(modifier = Modifier.fillMaxSize().weight(1f)) {
                             if (activeTab.isHomePage) {
                                 HomeSpeedDialScreen(
                                     isIncognito = activeTab.isIncognito,
@@ -128,11 +206,7 @@ fun VelocityApp(
                                     onOpenDownloads = { browserController.navigateTo(AppScreen.DOWNLOADS) },
                                     onOpenDownloadFile = { downloadViewModel.openFile(it) },
                                     onSwitchSearchEngine = {
-                                        val next = if (settings.searchEngine == SearchEngine.GOOGLE) {
-                                            SearchEngine.DUCKDUCKGO
-                                        } else {
-                                            SearchEngine.GOOGLE
-                                        }
+                                        val next = if (settings.searchEngine == SearchEngine.GOOGLE) SearchEngine.DUCKDUCKGO else SearchEngine.GOOGLE
                                         browserController.setSearchEngine(next)
                                     }
                                 )
@@ -144,22 +218,17 @@ fun VelocityApp(
                                             (view.parent as? ViewGroup)?.removeView(view)
                                             view
                                         },
-                                        update = { container ->
-                                            container.isEnabled = true
-                                        },
+                                        update = { container -> container.isEnabled = true },
                                         modifier = Modifier.fillMaxSize()
                                     )
                                 }
                             }
 
-                            // Floating cyan Media Sniffer badge
                             androidx.compose.animation.AnimatedVisibility(
                                 visible = !activeTab.isHomePage && activeTab.detectedMedia.isNotEmpty(),
                                 enter = fadeIn() + scaleIn(),
                                 exit = fadeOut() + scaleOut(),
-                                modifier = Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .padding(14.dp)
+                                modifier = Modifier.align(Alignment.BottomEnd).padding(14.dp)
                             ) {
                                 Row(
                                     modifier = Modifier
@@ -169,19 +238,9 @@ fun VelocityApp(
                                         .padding(horizontal = 14.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Bolt,
-                                        contentDescription = "Detected media",
-                                        tint = OledBlack,
-                                        modifier = Modifier.size(18.dp)
-                                    )
+                                    Icon(Icons.Rounded.Bolt, "Detected media", tint = OledBlack, modifier = Modifier.size(18.dp))
                                     Spacer(modifier = Modifier.width(5.dp))
-                                    Text(
-                                        text = "${activeTab.detectedMedia.size}",
-                                        color = OledBlack,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
+                                    Text("${activeTab.detectedMedia.size}", color = OledBlack, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold)
                                 }
                             }
                         }
@@ -210,7 +269,9 @@ fun VelocityApp(
                             onOpenTabs = { browserController.navigateTo(AppScreen.TABS) },
                             onOpenDownloads = { browserController.navigateTo(AppScreen.DOWNLOADS) },
                             onOpenMenu = { showMenuSheet = true },
-                            onToggleSiteShield = { browserController.toggleSiteAdBlock() }
+                            onToggleSiteShield = { browserController.toggleSiteAdBlock() },
+                            onSwipePreviousTab = { browserController.switchTabRelative(-1) },
+                            onSwipeNextTab = { browserController.switchTabRelative(+1) }
                         )
                     }
                 }
@@ -239,12 +300,15 @@ fun VelocityApp(
                         downloadViewModel.enqueueManual(url, threads, wifiOnly, name)
                     },
                     onPause = { downloadViewModel.pause(it) },
+                    onPauseAll = { downloadViewModel.pauseAll() },
                     onResume = { downloadViewModel.resume(it) },
+                    onResumeAll = { downloadViewModel.resumeAll() },
                     onCancel = { downloadViewModel.cancel(it) },
                     onDelete = { downloadViewModel.delete(it) },
                     onThreadCountChanged = { id, threads -> downloadViewModel.updateThreadCount(id, threads) },
                     onWifiOnlyChanged = { id, wifi -> downloadViewModel.updateWifiOnly(id, wifi) },
                     onRename = { id, name -> downloadViewModel.rename(id, name) },
+                    onRefreshLink = { id, url, cookie, referer -> downloadViewModel.refreshExpiredLink(id, url, cookie, referer) },
                     onOpenFile = { downloadViewModel.openFile(it) },
                     onShareFile = { downloadViewModel.shareFile(it) },
                     onOpenChecksum = { downloadViewModel.openChecksumDialog(it) },
@@ -264,18 +328,38 @@ fun VelocityApp(
 
                 AppScreen.SETTINGS -> SettingsScreen(
                     settings = settings,
+                    isCheckingUpdate = isCheckingUpdate,
                     onBack = { browserController.navigateTo(AppScreen.BROWSER) },
                     onSearchEngineChanged = { browserController.setSearchEngine(it) },
+                    onDohProviderChanged = { browserController.setDohProvider(it) },
                     onAdBlockChanged = { browserController.setAdBlockEnabled(it) },
                     onPopupBlockerChanged = { browserController.setPopupBlockerEnabled(it) },
                     onHttpsOnlyChanged = { browserController.setHttpsOnlyMode(it) },
                     onForceDarkChanged = { browserController.setForceDarkWebPages(it) },
                     onDesktopDefaultChanged = { browserController.setDesktopModeDefault(it) },
+                    onLiteModeChanged = { browserController.setLiteModeEnabled(it) },
+                    onBackgroundAudioChanged = { browserController.setBackgroundAudioEnabled(it) },
                     onDefaultThreadsChanged = { browserController.setDefaultThreadCount(it) },
                     onMaxConcurrentChanged = { browserController.setMaxConcurrentDownloads(it) },
-                    onWifiOnlyChanged = { browserController.setWifiOnlyDownloads(it) }
+                    onWifiOnlyChanged = { browserController.setWifiOnlyDownloads(it) },
+                    onUpdateApiUrlChanged = { browserController.setUpdateApiUrl(it) },
+                    onCheckForUpdate = { browserController.checkForUpdates(silentIfUpToDate = false) },
+                    onSetAppLock = { enabled, pin -> browserController.setAppLock(enabled, pin) }
                 )
             }
+        }
+
+        // Fullscreen HTML5 video overlay with gesture controls + PiP + Background Audio
+        fullscreenVideo?.let { fs ->
+            FullscreenVideoOverlay(
+                customView = fs.view,
+                backgroundAudioEnabled = settings.backgroundAudioEnabled,
+                onToggleBackgroundAudio = { browserController.setBackgroundAudioEnabled(!settings.backgroundAudioEnabled) },
+                onEnterPip = onEnterPip,
+                onSeekBySeconds = { browserController.seekFullscreenVideo(it) },
+                onSetPlaybackSpeed = { browserController.setFullscreenVideoSpeed(it) },
+                onExit = { browserController.exitFullscreenVideo() }
+            )
         }
 
         SnackbarHost(
@@ -301,6 +385,8 @@ fun VelocityApp(
             tab = activeTab,
             isBookmarked = isBookmarked,
             forceDarkEnabled = settings.forceDarkWebPages,
+            liteModeEnabled = settings.liteModeEnabled,
+            backgroundAudioEnabled = settings.backgroundAudioEnabled,
             isSiteShieldPaused = browserController.isCurrentSiteAdBlockAllowed(),
             onDismiss = { showMenuSheet = false },
             onNewTab = { browserController.openNewTab(incognito = false) },
@@ -312,6 +398,8 @@ fun VelocityApp(
             onOpenFindInPage = { browserController.openFindInPage() },
             onToggleDesktop = { browserController.toggleDesktopModeForActiveTab() },
             onToggleForceDark = { browserController.setForceDarkWebPages(!settings.forceDarkWebPages) },
+            onToggleLiteMode = { browserController.setLiteModeEnabled(!settings.liteModeEnabled) },
+            onToggleBgAudio = { browserController.setBackgroundAudioEnabled(!settings.backgroundAudioEnabled) },
             onToggleSiteShield = { browserController.toggleSiteAdBlock() },
             onOpenSettings = { browserController.navigateTo(AppScreen.SETTINGS) }
         )
@@ -323,6 +411,154 @@ fun VelocityApp(
             threadCount = settings.defaultThreadCount,
             onDismiss = { showMediaSheet = false },
             onTurboDownload = { media -> browserController.downloadDetectedMedia(media) }
+        )
+    }
+
+    // Download Deduplication Guard Dialog
+    duplicatePrompt?.let { dup ->
+        AlertDialog(
+            onDismissRequest = { downloadViewModel.dismissDuplicatePrompt() },
+            containerColor = SurfaceDark,
+            title = { Text("Duplicate Download Detected", color = TextPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    text = "'${dup.existingFileName}' already exists (${dup.existingStatus.name.lowercase().replace('_', ' ')}). Choose an action:",
+                    color = TextSecondary,
+                    fontSize = 13.sp
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { downloadViewModel.resolveDuplicateDownloadAgain() }) {
+                    Text("Download Again", color = TextSecondary)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { downloadViewModel.resolveDuplicateResumeOrOpen(dup) },
+                    colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = OledBlack)
+                ) {
+                    Text(
+                        if (dup.existingStatus == DownloadStatus.COMPLETED) "Open Existing" else "Resume",
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        )
+    }
+
+    // HLS Quality Picker Dialog
+    hlsPicker?.let { state ->
+        AlertDialog(
+            onDismissRequest = { browserController.dismissHlsPicker() },
+            containerColor = SurfaceDark,
+            title = { Text("Select HLS Video Quality", color = TextPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (state.isLoading) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = ElectricCyan, trackColor = BorderSubtle)
+                        Text("Parsing .m3u8 playlist…", color = TextSecondary, fontSize = 12.sp)
+                    } else if (state.error != null) {
+                        Text(state.error, color = CrimsonError, fontSize = 13.sp)
+                    } else {
+                        state.variants.forEach { variant ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(SurfaceElevated)
+                                    .border(1.dp, BorderSubtle, RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        browserController.queueHlsVariant(state.sourceMedia, variant.url, variant.label)
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(variant.label, color = ElectricCyan, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                Text(variant.detail, color = TextSecondary, fontSize = 11.sp)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { browserController.dismissHlsPicker() }) {
+                    Text("Close", color = TextSecondary)
+                }
+            }
+        )
+    }
+
+    // PIN Unlock Dialog fallback
+    if (showPinPrompt && (pendingScreen != null || pendingIncognito)) {
+        var entered by remember { mutableStateOf("") }
+        var wrong by remember { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = {
+                showPinPrompt = false
+                browserController.clearPendingUnlock()
+            },
+            containerColor = SurfaceDark,
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Lock, null, tint = ElectricCyan, modifier = Modifier.size(20.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Enter Security PIN", color = TextPrimary, fontWeight = FontWeight.Bold)
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = entered,
+                        onValueChange = {
+                            entered = it
+                            wrong = false
+                        },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        isError = wrong,
+                        label = { Text("PIN") },
+                        colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = ElectricCyan, unfocusedBorderColor = BorderSubtle, focusedTextColor = TextPrimary, unfocusedTextColor = TextPrimary),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (wrong) Text("Incorrect PIN", color = CrimsonError, fontSize = 12.sp)
+                    if (activity != null && SecurityLockManager.canUseBiometric(activity)) {
+                        TextButton(onClick = {
+                            SecurityLockManager.promptBiometric(
+                                activity = activity,
+                                onSuccess = {
+                                    showPinPrompt = false
+                                    browserController.markSessionUnlocked()
+                                },
+                                onFallbackToPin = {}
+                            )
+                        }) {
+                            Icon(Icons.Rounded.Fingerprint, null, tint = ElectricCyan, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Use Biometric", color = ElectricCyan, fontSize = 12.sp)
+                        }
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showPinPrompt = false
+                    browserController.clearPendingUnlock()
+                }) { Text("Cancel", color = TextSecondary) }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (SecurityLockManager.verifyPin(entered, settings.appLockPinHash)) {
+                            showPinPrompt = false
+                            browserController.markSessionUnlocked()
+                        } else {
+                            wrong = true
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = OledBlack)
+                ) { Text("Unlock", fontWeight = FontWeight.Bold) }
+            }
         )
     }
 }

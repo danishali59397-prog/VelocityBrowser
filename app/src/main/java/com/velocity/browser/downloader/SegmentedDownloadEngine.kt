@@ -34,8 +34,8 @@ import kotlin.math.min
  * - Falls back gracefully to a 256KB buffered single-stream transfer when ranges are unsupported.
  */
 class SegmentedDownloadEngine(
-    private val client: OkHttpClient = HttpClientProvider.downloadClient,
-    private val probeClient: OkHttpClient = HttpClientProvider.probeClient,
+    private val clientProvider: () -> OkHttpClient = { HttpClientProvider.downloadClient },
+    private val probeClientProvider: () -> OkHttpClient = { HttpClientProvider.probeClient },
     private val bufferSizeBytes: Int = DEFAULT_BUFFER_SIZE,
     private val minChunkSizeBytes: Long = DEFAULT_MIN_CHUNK_SIZE,
     private val minWorkStealBytes: Long = DEFAULT_MIN_STEAL_SIZE,
@@ -43,6 +43,25 @@ class SegmentedDownloadEngine(
     private val stallTimeoutMs: Long = 12_000L,
     private val persistIntervalMs: Long = 750L
 ) {
+    constructor(
+        client: OkHttpClient,
+        probeClient: OkHttpClient,
+        bufferSizeBytes: Int = DEFAULT_BUFFER_SIZE,
+        minChunkSizeBytes: Long = DEFAULT_MIN_CHUNK_SIZE,
+        minWorkStealBytes: Long = DEFAULT_MIN_STEAL_SIZE,
+        maxRetriesPerChunk: Int = 5,
+        stallTimeoutMs: Long = 12_000L,
+        persistIntervalMs: Long = 750L
+    ) : this(
+        clientProvider = { client },
+        probeClientProvider = { probeClient },
+        bufferSizeBytes = bufferSizeBytes,
+        minChunkSizeBytes = minChunkSizeBytes,
+        minWorkStealBytes = minWorkStealBytes,
+        maxRetriesPerChunk = maxRetriesPerChunk,
+        stallTimeoutMs = stallTimeoutMs,
+        persistIntervalMs = persistIntervalMs
+    )
 
     /**
      * Pre-flight HEAD probe with automatic fallback to GET Range: bytes=0-0 if HEAD is blocked or incomplete.
@@ -91,7 +110,7 @@ class SegmentedDownloadEngine(
         mimeTypeHint: String?
     ): ProbeResult? {
         val request = buildRequest(url, headers).head().build()
-        probeClient.newCall(request).execute().use { response ->
+        probeClientProvider().newCall(request).execute().use { response ->
             if (!response.isSuccessful) return null
             val finalUrl = response.request.url.toString()
             val contentLength = response.header("Content-Length")?.toLongOrNull() ?: -1L
@@ -125,7 +144,7 @@ class SegmentedDownloadEngine(
             .header("Range", "bytes=0-0")
             .get()
             .build()
-        probeClient.newCall(request).execute().use { response ->
+        probeClientProvider().newCall(request).execute().use { response ->
             if (response.code != 206 && !response.isSuccessful) return null
             val finalUrl = response.request.url.toString()
             val contentRangeTotal = DownloadUtils.parseContentRangeTotal(response.header("Content-Range"))
@@ -546,7 +565,7 @@ class SegmentedDownloadEngine(
         if (!probe.etag.isNullOrBlank()) {
             reqBuilder.header("If-Range", probe.etag)
         }
-        val call = client.newCall(reqBuilder.get().build())
+        val call = clientProvider().newCall(reqBuilder.get().build())
         activeCalls[chunk.index] = call
         lastProgressByChunk[chunk.index] = System.currentTimeMillis()
 
@@ -563,7 +582,13 @@ class SegmentedDownloadEngine(
                 throw NonRetryableDownloadException("Range not satisfiable (HTTP 416) for bytes=$rangeStart-$rangeEnd")
             }
             if (response.code != 206) {
-                if (response.code in listOf(401, 403, 404, 410, 412)) {
+                if (response.code == 403 || response.code == 410) {
+                    throw ExpiredLinkException(
+                        response.code,
+                        "Link expired (HTTP ${response.code}) — tap Refresh Link to resume"
+                    )
+                }
+                if (response.code in listOf(401, 404, 412)) {
                     throw NonRetryableDownloadException("HTTP ${response.code} ${response.message}")
                 }
                 throw IOException("HTTP ${response.code} ${response.message}")
@@ -664,11 +689,17 @@ class SegmentedDownloadEngine(
             while (true) {
                 try {
                     val request = buildRequest(probe.finalUrl, headers).get().build()
-                    val call = client.newCall(request)
+                    val call = clientProvider().newCall(request)
                     currentCall[0] = call
                     call.execute().use { response: Response ->
                         if (!response.isSuccessful) {
-                            if (response.code in listOf(401, 403, 404, 410)) {
+                            if (response.code == 403 || response.code == 410) {
+                                throw ExpiredLinkException(
+                                    response.code,
+                                    "Link expired (HTTP ${response.code}) — tap Refresh Link"
+                                )
+                            }
+                            if (response.code in listOf(401, 404)) {
                                 throw NonRetryableDownloadException("HTTP ${response.code} ${response.message}")
                             }
                             throw IOException("HTTP ${response.code} ${response.message}")

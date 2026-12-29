@@ -1,11 +1,15 @@
 package com.velocity.browser.downloader
 
+import androidx.compose.runtime.Immutable
+import java.io.IOException
+
 enum class DownloadStatus(val wire: String) {
     QUEUED("QUEUED"),
     PROBING("PROBING"),
     DOWNLOADING("DOWNLOADING"),
     PAUSED("PAUSED"),
     WAITING_WIFI("WAITING_WIFI"),
+    LINK_EXPIRED("LINK_EXPIRED"),
     COMPLETED("COMPLETED"),
     FAILED("FAILED"),
     CANCELLED("CANCELLED");
@@ -14,7 +18,7 @@ enum class DownloadStatus(val wire: String) {
         get() = this == QUEUED || this == PROBING || this == DOWNLOADING
 
     val isResumable: Boolean
-        get() = this == PAUSED || this == FAILED || this == WAITING_WIFI
+        get() = this == PAUSED || this == FAILED || this == WAITING_WIFI || this == LINK_EXPIRED
 
     companion object {
         fun fromWire(value: String): DownloadStatus =
@@ -35,6 +39,7 @@ enum class ChunkState(val wire: String) {
     }
 }
 
+@Immutable
 data class ChunkRange(
     val index: Int,
     val startByte: Long,
@@ -55,6 +60,7 @@ data class ChunkRange(
         get() = downloadedBytes >= totalLength && totalLength > 0L
 }
 
+@Immutable
 data class ProbeResult(
     val finalUrl: String,
     val contentLength: Long,
@@ -65,6 +71,7 @@ data class ProbeResult(
     val lastModified: String? = null
 )
 
+@Immutable
 data class DownloadRequest(
     val url: String,
     val suggestedFileName: String? = null,
@@ -72,7 +79,8 @@ data class DownloadRequest(
     val contentLengthHint: Long = -1L,
     val headers: Map<String, String> = emptyMap(),
     val threadCount: Int = DEFAULT_THREAD_COUNT,
-    val wifiOnly: Boolean = false
+    val wifiOnly: Boolean = false,
+    val isHls: Boolean = false
 ) {
     companion object {
         const val MIN_THREAD_COUNT = 1
@@ -96,9 +104,29 @@ data class EngineDownloadResult(
     val usedMultiChunk: Boolean
 )
 
+@Immutable
 data class SpeedSample(
     val timestampMs: Long,
     val bytesPerSec: Long
+)
+
+@Immutable
+data class DuplicateDownloadCandidate(
+    val existingId: Long,
+    val existingFileName: String,
+    val existingStatus: DownloadStatus,
+    val existingUrl: String,
+    val request: DownloadRequest
+)
+
+class ExpiredLinkException(val httpCode: Int, message: String) : IOException(message)
+
+class InsufficientStorageException(
+    val requiredBytes: Long,
+    val availableBytes: Long
+) : IOException(
+    "Insufficient storage: need ${DownloadUtils.formatBytes(requiredBytes)}, " +
+        "${DownloadUtils.formatBytes(availableBytes)} available"
 )
 
 interface DownloadPersistence {

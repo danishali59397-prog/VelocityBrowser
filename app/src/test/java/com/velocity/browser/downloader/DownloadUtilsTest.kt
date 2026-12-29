@@ -159,4 +159,49 @@ class DownloadUtilsTest {
             BrowserController.resolveInputToUrl("velocity browser", SearchEngine.DUCKDUCKGO, httpsOnly = true)
         )
     }
+
+    @Test
+    fun `calculateWorkStealSplit splits large remaining chunk evenly with zero overlap`() {
+        val active = ChunkRange(
+            index = 0,
+            startByte = 0L,
+            endByte = 10L * 1024L * 1024L - 1L,
+            downloadedBytes = 2L * 1024L * 1024L,
+            state = ChunkState.ACTIVE
+        )
+        val result = DownloadUtils.calculateWorkStealSplit(
+            activeChunk = active,
+            newChunkIndex = 5,
+            minStealBytes = 2L * 1024L * 1024L
+        )
+        assertTrue(result != null)
+        val (shrunk, stolen) = result!!
+        assertEquals(0, shrunk.index)
+        assertEquals(5, stolen.index)
+        assertEquals(shrunk.endByte + 1L, stolen.startByte)
+        assertEquals(active.endByte, stolen.endByte)
+        assertEquals(active.totalLength, shrunk.totalLength + stolen.totalLength)
+        assertEquals(0L, stolen.downloadedBytes)
+        assertEquals(active.downloadedBytes, shrunk.downloadedBytes)
+    }
+
+    @Test
+    fun `calculateWorkStealSplit returns null when remaining slice is too small`() {
+        val tinyRemaining = ChunkRange(
+            index = 0,
+            startByte = 0L,
+            endByte = 3L * 1024L * 1024L - 1L,
+            downloadedBytes = 1024L,
+            state = ChunkState.ACTIVE
+        )
+        // remaining < 2 * 2MB (4MB)
+        assertNull(DownloadUtils.calculateWorkStealSplit(tinyRemaining, 1, minStealBytes = 2L * 1024L * 1024L))
+    }
+
+    @Test
+    fun `hasSufficientStorage enforces safety margin`() {
+        assertTrue(DownloadUtils.hasSufficientStorage(availableBytes = 200_000_000L, requiredBytes = 100_000_000L))
+        assertFalse(DownloadUtils.hasSufficientStorage(availableBytes = 120_000_000L, requiredBytes = 100_000_000L))
+        assertTrue(DownloadUtils.hasSufficientStorage(availableBytes = 1_000L, requiredBytes = -1L))
+    }
 }

@@ -12,26 +12,41 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.velocity.browser.BuildConfig
 import com.velocity.browser.browser.BrowserSettings
 import com.velocity.browser.browser.SearchEngine
+import com.velocity.browser.downloader.DohProvider
 import com.velocity.browser.ui.theme.BorderSubtle
 import com.velocity.browser.ui.theme.CyanGlow
 import com.velocity.browser.ui.theme.ElectricCyan
@@ -44,18 +59,28 @@ import com.velocity.browser.ui.theme.TextSecondary
 @Composable
 fun SettingsScreen(
     settings: BrowserSettings,
+    isCheckingUpdate: Boolean,
     onBack: () -> Unit,
     onSearchEngineChanged: (SearchEngine) -> Unit,
+    onDohProviderChanged: (DohProvider) -> Unit,
     onAdBlockChanged: (Boolean) -> Unit,
     onPopupBlockerChanged: (Boolean) -> Unit,
     onHttpsOnlyChanged: (Boolean) -> Unit,
     onForceDarkChanged: (Boolean) -> Unit,
     onDesktopDefaultChanged: (Boolean) -> Unit,
+    onLiteModeChanged: (Boolean) -> Unit,
+    onBackgroundAudioChanged: (Boolean) -> Unit,
     onDefaultThreadsChanged: (Int) -> Unit,
     onMaxConcurrentChanged: (Int) -> Unit,
     onWifiOnlyChanged: (Boolean) -> Unit,
+    onUpdateApiUrlChanged: (String) -> Unit,
+    onCheckForUpdate: () -> Unit,
+    onSetAppLock: (enabled: Boolean, newPin: String?) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var showPinDialog by remember { mutableStateOf(false) }
+    var apiUrlDraft by remember(settings.updateApiUrl) { mutableStateOf(settings.updateApiUrl) }
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -71,12 +96,7 @@ fun SettingsScreen(
             IconButton(onClick = onBack) {
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = TextPrimary)
             }
-            Text(
-                text = "Settings",
-                color = TextPrimary,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold
-            )
+            Text("Settings", color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
         }
 
         LazyColumn(
@@ -85,56 +105,59 @@ fun SettingsScreen(
             modifier = Modifier.fillMaxSize()
         ) {
             item {
-                SectionCard(title = "Download Engine") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
+                SectionCard(title = "Download Engine & DNS") {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("Default Parallel Threads", color = TextPrimary, fontSize = 14.sp)
-                        Text(
-                            "${settings.defaultThreadCount} streams",
-                            color = ElectricCyan,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold
-                        )
+                        Text("${settings.defaultThreadCount} streams", color = ElectricCyan, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     }
                     Slider(
                         value = settings.defaultThreadCount.toFloat(),
                         onValueChange = { onDefaultThreadsChanged(it.toInt()) },
                         valueRange = 1f..16f,
                         steps = 14,
-                        colors = SliderDefaults.colors(
-                            thumbColor = ElectricCyan,
-                            activeTrackColor = ElectricCyan,
-                            inactiveTrackColor = BorderSubtle
-                        )
+                        colors = SliderDefaults.colors(thumbColor = ElectricCyan, activeTrackColor = ElectricCyan, inactiveTrackColor = BorderSubtle)
                     )
 
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("Concurrent Downloads Limit", color = TextPrimary, fontSize = 14.sp)
-                        Text(
-                            "${settings.maxConcurrentDownloads}",
-                            color = ElectricCyan,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold
-                        )
+                        Text("${settings.maxConcurrentDownloads}", color = ElectricCyan, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     }
                     Slider(
                         value = settings.maxConcurrentDownloads.toFloat(),
                         onValueChange = { onMaxConcurrentChanged(it.toInt()) },
                         valueRange = 1f..6f,
                         steps = 4,
-                        colors = SliderDefaults.colors(
-                            thumbColor = ElectricCyan,
-                            activeTrackColor = ElectricCyan,
-                            inactiveTrackColor = BorderSubtle
-                        )
+                        colors = SliderDefaults.colors(thumbColor = ElectricCyan, activeTrackColor = ElectricCyan, inactiveTrackColor = BorderSubtle)
                     )
 
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text("DNS-over-HTTPS (DoH)", color = TextPrimary, fontSize = 14.sp)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        DohProvider.entries.forEach { provider ->
+                            val selected = settings.dohProvider == provider
+                            Text(
+                                text = when (provider) {
+                                    DohProvider.OFF -> "System"
+                                    DohProvider.CLOUDFLARE -> "1.1.1.1"
+                                    DohProvider.GOOGLE -> "8.8.8.8"
+                                },
+                                color = if (selected) ElectricCyan else TextSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (selected) CyanGlow else SurfaceElevated)
+                                    .border(1.dp, if (selected) ElectricCyan else BorderSubtle, RoundedCornerShape(10.dp))
+                                    .clickable { onDohProviderChanged(provider) }
+                                    .padding(vertical = 9.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
                     SettingToggleRow(
                         title = "Wi-Fi Only Downloads",
                         subtitle = "Pause downloads automatically on mobile data",
@@ -145,7 +168,7 @@ fun SettingsScreen(
             }
 
             item {
-                SectionCard(title = "Privacy & Shield") {
+                SectionCard(title = "Privacy, Shield & Lock") {
                     SettingToggleRow(
                         title = "Ad & Tracker Blocker",
                         subtitle = "Fast HashSet domain & URL pattern filter",
@@ -153,8 +176,8 @@ fun SettingsScreen(
                         onCheckedChange = onAdBlockChanged
                     )
                     SettingToggleRow(
-                        title = "Popup Blocker",
-                        subtitle = "Block unwanted popunder and redirect tabs",
+                        title = "Anti-Popunder & Redirect Shield",
+                        subtitle = "Blocks unsolicited popups & fake intent redirects",
                         checked = settings.popupBlockerEnabled,
                         onCheckedChange = onPopupBlockerChanged
                     )
@@ -164,11 +187,24 @@ fun SettingsScreen(
                         checked = settings.httpsOnlyMode,
                         onCheckedChange = onHttpsOnlyChanged
                     )
+                    SettingToggleRow(
+                        title = "Lock Incognito & Downloads",
+                        subtitle = if (settings.appLockEnabled) "Protected with Biometric / PIN" else "Require Biometric or 4-digit PIN",
+                        checked = settings.appLockEnabled,
+                        onCheckedChange = { enable ->
+                            if (enable) showPinDialog = true else onSetAppLock(false, null)
+                        }
+                    )
+                    if (settings.appLockEnabled) {
+                        TextButton(onClick = { showPinDialog = true }) {
+                            Text("Change PIN", color = ElectricCyan, fontSize = 12.sp)
+                        }
+                    }
                 }
             }
 
             item {
-                SectionCard(title = "Browsing & Display") {
+                SectionCard(title = "Performance, Media & Display") {
                     Text("Default Search Engine", color = TextPrimary, fontSize = 14.sp)
                     Spacer(modifier = Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -179,21 +215,30 @@ fun SettingsScreen(
                                 color = if (selected) ElectricCyan else TextSecondary,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
+                                textAlign = TextAlign.Center,
                                 modifier = Modifier
                                     .weight(1f)
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(if (selected) CyanGlow else SurfaceElevated)
-                                    .border(
-                                        1.dp,
-                                        if (selected) ElectricCyan else BorderSubtle,
-                                        RoundedCornerShape(12.dp)
-                                    )
+                                    .border(1.dp, if (selected) ElectricCyan else BorderSubtle, RoundedCornerShape(12.dp))
                                     .clickable { onSearchEngineChanged(engine) }
                                     .padding(vertical = 10.dp, horizontal = 12.dp)
                             )
                         }
                     }
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
+                    SettingToggleRow(
+                        title = "Lite / Data Saver Mode",
+                        subtitle = "Blocks heavy images, web fonts & autoplay",
+                        checked = settings.liteModeEnabled,
+                        onCheckedChange = onLiteModeChanged
+                    )
+                    SettingToggleRow(
+                        title = "Background Audio Play",
+                        subtitle = "Keep web videos playing audio with screen off",
+                        checked = settings.backgroundAudioEnabled,
+                        onCheckedChange = onBackgroundAudioChanged
+                    )
                     SettingToggleRow(
                         title = "Force Dark Web Pages",
                         subtitle = "Apply algorithmic darkening to bright sites",
@@ -210,25 +255,93 @@ fun SettingsScreen(
             }
 
             item {
+                SectionCard(title = "In-App Auto-Updater") {
+                    Text(
+                        text = "Installed: v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})",
+                        color = TextSecondary,
+                        fontSize = 12.sp
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = apiUrlDraft,
+                        onValueChange = { apiUrlDraft = it },
+                        label = { Text("GitHub Releases API URL") },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = ElectricCyan,
+                            unfocusedBorderColor = BorderSubtle,
+                            focusedTextColor = TextPrimary,
+                            unfocusedTextColor = TextPrimary
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { onUpdateApiUrlChanged(apiUrlDraft) },
+                            colors = ButtonDefaults.buttonColors(containerColor = SurfaceElevated, contentColor = TextPrimary),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Save URL", fontSize = 12.sp) }
+                        Button(
+                            onClick = onCheckForUpdate,
+                            enabled = !isCheckingUpdate,
+                            colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = OledBlack),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) { Text(if (isCheckingUpdate) "Checking…" else "Check Updates", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                    }
+                }
+            }
+
+            item {
                 Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 8.dp),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Text("Velocity Browser v1.0.0", color = TextSecondary, fontSize = 12.sp)
-                    Text("Segmented Multi-Stream Engine • Exports to Downloads/VelocityBrowser/", color = TextSecondary, fontSize = 10.sp)
+                    Text("Velocity Browser v${BuildConfig.VERSION_NAME}", color = TextSecondary, fontSize = 12.sp)
+                    Text("Zero-Reinstall Signing • Segmented + HLS Engine • Downloads/VelocityBrowser/", color = TextSecondary, fontSize = 10.sp, textAlign = TextAlign.Center)
                 }
             }
         }
     }
+
+    if (showPinDialog) {
+        var pin by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showPinDialog = false },
+            containerColor = SurfaceDark,
+            title = { Text("Set 4-Digit Security PIN", color = TextPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                OutlinedTextField(
+                    value = pin,
+                    onValueChange = { if (it.length <= 6 && it.all(Char::isDigit)) pin = it },
+                    label = { Text("PIN (4–6 digits)") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = ElectricCyan, unfocusedBorderColor = BorderSubtle, focusedTextColor = TextPrimary, unfocusedTextColor = TextPrimary),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            dismissButton = { TextButton(onClick = { showPinDialog = false }) { Text("Cancel", color = TextSecondary) } },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (pin.length >= 4) {
+                            onSetAppLock(true, pin)
+                            showPinDialog = false
+                        }
+                    },
+                    enabled = pin.length >= 4,
+                    colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = OledBlack)
+                ) { Text("Enable Lock", fontWeight = FontWeight.Bold) }
+            }
+        )
+    }
 }
 
 @Composable
-private fun SectionCard(
-    title: String,
-    content: @Composable () -> Unit
-) {
+private fun SectionCard(title: String, content: @Composable () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -257,22 +370,18 @@ private fun SettingToggleRow(
     onCheckedChange: (Boolean) -> Unit
 ) {
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 6.dp),
+        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(title, color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
             Text(subtitle, color = TextSecondary, fontSize = 11.sp)
         }
+        Spacer(modifier = Modifier.width(8.dp))
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = OledBlack,
-                checkedTrackColor = ElectricCyan
-            )
+            colors = SwitchDefaults.colors(checkedThumbColor = OledBlack, checkedTrackColor = ElectricCyan)
         )
     }
 }
