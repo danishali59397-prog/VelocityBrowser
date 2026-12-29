@@ -1151,12 +1151,15 @@ class BrowserController(
                     adBlocker.setAllowlistedSites(imported.allowlistedSites)
                     adBlocker.setCustomBlockedDomains(imported.customBlockedDomains)
                     webViewManager.updateSitePrefs(imported.sitePrefs)
+                    val mergedSettings = imported.settingsJson?.let {
+                        LocalBackupManager.applySettingsJson(settings.value, it)
+                    } ?: settings.value
                     preferences.applyRestoredSettings(
-                        allowlistedSites = imported.allowlistedSites,
-                        customBlockedDomains = imported.customBlockedDomains,
-                        speedDialPins = imported.speedDialPins,
-                        sitePrefs = imported.sitePrefs,
-                        settingsJson = imported.settingsJson
+                        s = mergedSettings,
+                        allowlist = imported.allowlistedSites,
+                        customBlocked = imported.customBlockedDomains,
+                        pins = imported.speedDialPins,
+                        sitePrefs = imported.sitePrefs
                     )
                     _messages.tryEmit(
                         "Backup restored (${imported.bookmarks.size} bookmarks, ${imported.speedDialPins.size} pins)"
